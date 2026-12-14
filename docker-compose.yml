@@ -1,10 +1,10 @@
 # Example deployment. Build: docker compose build   Start: docker compose up -d
 # Put your settings in ./.env (see .env.example).
 services:
-  amazontracker:
+  amzntracker:
     build: .
-    image: amazontracker:local
-    container_name: amazontracker
+    image: amzntracker:local
+    container_name: amzntracker
     restart: unless-stopped
     ports:
       - "127.0.0.1:8090:8090"   # put a TLS reverse proxy in front if you expose it

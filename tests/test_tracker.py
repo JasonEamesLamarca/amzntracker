@@ -75,7 +75,7 @@ class Email(unittest.TestCase):
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop("DASHBOARD_URL", None)
             subject, text, body = tracker.build_email(changes)
-        self.assertTrue(subject.startswith("Amazon tracker: price drop"))
+        self.assertTrue(subject.startswith("amznTracker: price drop"))
         self.assertIn("https://www.amazon.es/dp/A", text)
         self.assertNotIn("<script>", body)
         self.assertIn("&lt;script&gt;", body)
@@ -85,11 +85,11 @@ class Email(unittest.TestCase):
         changes = [("L", "amazon.es", [("down", it("A", 1.0), 2.0), ("down", it("B", 1.0), 2.0),
                                        ("up", it("C", 3.0), 2.0)])]
         subject, _, _ = tracker.build_email(changes)
-        self.assertEqual(subject, "Amazon tracker: 3 changes (2 price drops)")
+        self.assertEqual(subject, "amznTracker: 3 changes (2 price drops)")
 
     def test_problem_only(self):
         subject, text, _ = tracker.build_email([], problems=[("L", "Blocked by Amazon (CAPTCHA)")])
-        self.assertEqual(subject, "Amazon tracker: problem checking lists")
+        self.assertEqual(subject, "amznTracker: problem checking lists")
         self.assertIn("PROBLEM", text)
 
 
@@ -139,6 +139,18 @@ class CheckAll(unittest.TestCase):
                 tracker.check_all(log=lambda *a: None)
         send.assert_called_once()
         self.assertIn("problem", send.call_args[0][0])
+
+
+class DefaultEnvFile(unittest.TestCase):
+    def test_new_path_wins_and_old_path_is_fallback(self):
+        with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, {"HOME": home}):
+            self.assertEqual(tracker.default_env_file(), "~/.config/amzntracker/.env")
+            os.makedirs(os.path.join(home, ".config/amazontracker"))
+            open(os.path.join(home, ".config/amazontracker/.env"), "w").close()
+            self.assertEqual(tracker.default_env_file(), "~/.config/amazontracker/.env")
+            os.makedirs(os.path.join(home, ".config/amzntracker"))
+            open(os.path.join(home, ".config/amzntracker/.env"), "w").close()
+            self.assertEqual(tracker.default_env_file(), "~/.config/amzntracker/.env")
 
 
 if __name__ == "__main__":

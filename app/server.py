@@ -1,4 +1,4 @@
-"""Amazon Tracker service: hourly wishlist checks plus a small web dashboard.
+"""amznTracker service: hourly wishlist checks plus a small web dashboard.
 
   python3 -m app.server     (PORT, default 8090)
 """
@@ -90,7 +90,7 @@ SCHED = Scheduler()
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "AmazonTracker"
+    server_version = "amznTracker"
     sys_version = ""  # don't advertise the Python version
     timeout = SOCKET_TIMEOUT
 
@@ -111,7 +111,7 @@ class Handler(BaseHTTPRequestHandler):
         if hmac.compare_digest(self.headers.get("Authorization", ""), want):
             return True
         self.send_response(401)
-        self.send_header("WWW-Authenticate", 'Basic realm="Amazon Tracker"')
+        self.send_header("WWW-Authenticate", 'Basic realm="amznTracker"')
         self.end_headers()
         return False
 
@@ -231,11 +231,11 @@ class Server(ThreadingHTTPServer):
 
 
 def main():
-    tracker.load_env(os.environ.get("ENV_FILE", "~/.config/amazontracker/.env"))
+    tracker.load_env(os.environ.get("ENV_FILE") or tracker.default_env_file())
     tracker.init_db()
     port = int(os.environ.get("PORT", "8090"))
     threading.Thread(target=SCHED.loop, daemon=True).start()
-    log("Amazon Tracker on port %d, database %s" % (port, tracker.db_path()))
+    log("amznTracker on port %d, database %s" % (port, tracker.db_path()))
     Server(("0.0.0.0", port), Handler).serve_forever()
 
 

@@ -20,10 +20,19 @@ from email.message import EmailMessage
 from .wishlist import BlockedError, parse_list_ref, read_list
 
 FAIL_ALERT_AFTER = 3  # failed checks in a row before an email about it
+APP_NAME = "amznTracker"
 
 
 def cfg(key, default=None):
     return os.environ.get(key, default)
+
+
+def default_env_file():
+    """~/.config/amzntracker/.env, or the pre-rename ~/.config/amazontracker/.env if only that exists."""
+    new, old = "~/.config/amzntracker/.env", "~/.config/amazontracker/.env"
+    if not os.path.exists(os.path.expanduser(new)) and os.path.exists(os.path.expanduser(old)):
+        return old
+    return new
 
 
 def load_env(path):
@@ -278,12 +287,12 @@ def build_email(all_changes, problems=(), recovered=()):
     drops = [c for c in flat if c[0] == "down"]
     if len(flat) == 1:
         kind, it, _ = flat[0]
-        subject = "Amazon tracker: %s – %s" % (LABELS[kind].lower(), (it["title"] or it["asin"])[:60])
+        subject = "%s: %s – %s" % (APP_NAME, LABELS[kind].lower(), (it["title"] or it["asin"])[:60])
     elif flat:
-        subject = "Amazon tracker: %d changes%s" % (
+        subject = "%s: %d changes%s" % (APP_NAME, 
             len(flat), " (%d price drop%s)" % (len(drops), "" if len(drops) == 1 else "s") if drops else "")
     else:
-        subject = "Amazon tracker: " + ("problem checking lists" if problems else "checks working again")
+        subject = APP_NAME + ": " + ("problem checking lists" if problems else "checks working again")
 
     text, rows = [], []
     for label, err in problems:
@@ -345,7 +354,7 @@ def send_email(subject, text, body_html=None):
 
 
 def send_test_email():
-    send_email("Amazon tracker: test email", "If you can read this, email alerts work.")
+    send_email(APP_NAME + ": test email", "If you can read this, email alerts work.")
     return cfg("MAIL_TO", cfg("SMTP_USER"))
 
 
@@ -396,7 +405,7 @@ def main():
     ap.add_argument("--dry-run", action="store_true", help="print the email instead of sending it")
     ap.add_argument("--test-email", action="store_true", help="send a test email and exit")
     a = ap.parse_args()
-    load_env("~/.config/amazontracker/.env")
+    load_env(default_env_file())
     if a.test_email:
         print("Test email sent to", send_test_email())
         return

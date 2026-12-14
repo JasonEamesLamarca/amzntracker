@@ -6,7 +6,6 @@ It comes with a small web dashboard.
 
 > **Status:** work in progress. The single-user version below works. A multi-user version
 > (accounts by invitation, each person following their own lists) is being built.
-> The Python package and container are still called `amazontracker` until the rename is done.
 
 Not affiliated with, endorsed by or sponsored by Amazon. "Amazon" is a trademark of Amazon.com, Inc. or its affiliates.
 
@@ -47,7 +46,7 @@ machine, put a TLS reverse proxy in front of it and set `DASHBOARD_PASSWORD`.
 ## Run without Docker
 
 ```bash
-cp .env.example ~/.config/amazontracker/.env    # fill in, chmod 600
+cp .env.example ~/.config/amzntracker/.env      # fill in, chmod 600
 python3 -m app.server                           # dashboard + scheduler (PORT, default 8090)
 python3 -m app.tracker --dry-run                # one check, print the email instead of sending
 python3 -m app.tracker --test-email             # send a test email
