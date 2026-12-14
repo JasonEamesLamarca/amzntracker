@@ -337,6 +337,49 @@ class Permissions(ServerTest):
         self.assertEqual(a.post("/api/admin/users/1/delete").status, 400)
 
 
+class AlertSettings(ServerTest):
+    def seed_items(self):
+        with tracker.db() as c:
+            c.execute("INSERT INTO items (list_id, asin, title, last_price, available, first_seen, last_seen)"
+                      " VALUES ('LISTAAAA01', 'B000000001', 'X', 1.0, 1, 'x', 'x')")
+
+    def test_preferences_and_mute_over_http(self):
+        a = self.admin()
+        u, _ = self.invite_user(a)
+        a.post("/api/lists", {"url": "LISTAAAA01"})
+        self.seed_items()
+        r = u.post("/api/account", {"min_change_pct": 3, "email_alerts": False, "display_name": "Fr"})
+        self.assertEqual((r.status, r.json["user"]["min_change_pct"], r.json["user"]["email_alerts"]), (200, 3.0, 0))
+        self.assertEqual(u.post("/api/account", {"min_change_pct": 500}).status, 400)
+        self.assertEqual(u.post("/api/lists/LISTAAAA01/items/B000000001/mute").status, 400)  # not following
+        r = a.post("/api/lists/LISTAAAA01/items/B000000001/mute")
+        self.assertEqual((r.status, r.json["muted"]), (200, True))
+        self.assertTrue(a.get("/api/state").json["items"][0]["muted"])
+
+    def test_new_list_checked_alone_once(self):
+        a = self.admin()
+        u, _ = self.invite_user(a)
+        with mock.patch.object(server.SCHED, "request") as req:
+            a.post("/api/lists", {"url": "LISTAAAA01"})
+            req.assert_called_once_with("LISTAAAA01")
+            with tracker.db() as c:
+                c.execute("UPDATE lists SET last_ok='2026-01-01T00:00:00'")
+            u.post("/api/lists", {"url": "LISTAAAA01"})  # already checked for someone else
+            req.assert_called_once()
+
+    def test_settings_no_longer_take_a_global_threshold(self):
+        a = self.admin()
+        self.assertEqual(a.post("/api/settings", {"check_interval_min": 30, "min_change_pct": 50}).status, 200)
+        self.assertEqual(tracker.get_setting("min_change_pct", "unset"), "unset")
+        self.assertNotIn("min_change_pct", a.get("/api/state").json["settings"])
+
+    def test_test_email_goes_to_the_admin(self):
+        a = self.admin()
+        r = a.post("/api/test-email")
+        self.assertEqual((r.status, r.json["to"]), (200, "owner@example.com"))
+        self.assertEqual(self.sent[-1][1]["to"], "owner@example.com")
+
+
 class PasswordReset(ServerTest):
     base_url = "http://tracker.test"
 
@@ -395,6 +438,30 @@ class BehindProxy(ServerTest):
         self.assertEqual(bad.post("/api/login", {"email": "y@example.com", "password": "nope"}).status, 429)
         other = self.client(ip_headers={"X-Forwarded-For": "203.0.113.10"})
         self.assertEqual(other.post("/api/login", {"email": "y@example.com", "password": "nope"}).status, 400)
+
+
+class SchedulerLoop(unittest.TestCase):
+    def test_new_list_alone_then_full_check(self):
+        from datetime import datetime
+        s = server.Scheduler()
+        calls, done = [], threading.Event()
+
+        def fake_run(only=None):
+            calls.append(only)
+            done.set()
+
+        with mock.patch.object(tracker, "last_run_time", return_value=datetime.now()), \
+             mock.patch.object(tracker, "interval_minutes", return_value=60), \
+             mock.patch.object(s, "run_check", side_effect=fake_run), mock.patch("builtins.print"):
+            threading.Thread(target=s.loop, daemon=True).start()
+            s.request("LISTAAAA01")
+            self.assertTrue(done.wait(5))
+            next_run = s.next_run
+            done.clear()
+            s.request()
+            self.assertTrue(done.wait(5))
+        self.assertEqual(calls, [{"LISTAAAA01"}, None])
+        self.assertNotEqual(s.next_run, next_run)  # a full check plans the next one; a new-list check doesn't
 
 
 if __name__ == "__main__":

@@ -101,8 +101,25 @@ CREATE TABLE password_resets (
     token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     created_at TEXT NOT NULL, expires_at TEXT NOT NULL, used_at TEXT);
 CREATE TABLE attempts (kind TEXT NOT NULL, key TEXT NOT NULL, at TEXT NOT NULL);
-ALTER TABLE users ADD COLUMN last_login TEXT;
 CREATE INDEX attempts_lookup ON attempts(kind, key, at);
+ALTER TABLE users ADD COLUMN last_login TEXT;
+""",
+    # 3: alerts per person. Each person has their own threshold and on/off switch, can mute
+    # items, and is compared against the last price they were told about (alert_baseline).
+    3: """
+ALTER TABLE users ADD COLUMN min_change_pct REAL NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN email_alerts INTEGER NOT NULL DEFAULT 1;
+UPDATE users SET min_change_pct = COALESCE(
+    (SELECT CAST(value AS REAL) FROM settings WHERE key='min_change_pct'), :default_pct);
+CREATE TABLE muted_items (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    list_id TEXT NOT NULL, asin TEXT NOT NULL, PRIMARY KEY (user_id, list_id, asin));
+CREATE TABLE alert_baseline (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    list_id TEXT NOT NULL, asin TEXT NOT NULL, price REAL NOT NULL, PRIMARY KEY (user_id, list_id, asin));
+INSERT INTO alert_baseline (user_id, list_id, asin, price)
+    SELECT s.user_id, i.list_id, i.asin, i.last_price FROM items i JOIN subscriptions s ON s.list_id=i.list_id
+    WHERE i.removed=0 AND i.last_price IS NOT NULL;
 """,
 }
 SCHEMA_VERSION = max(MIGRATIONS)
@@ -189,7 +206,8 @@ def migrate(log=None):
     if has_data:
         log("Database copy saved before migration: %s" % backup_db(
             "pre-v%d-%s" % (SCHEMA_VERSION, datetime.now().strftime("%Y%m%d-%H%M%S"))))
-    params = {"now": _now(), "admin_email": (cfg("ADMIN_EMAIL") or cfg("MAIL_TO") or "admin@localhost").strip()}
+    params = {"now": _now(), "admin_email": (cfg("ADMIN_EMAIL") or cfg("MAIL_TO") or "admin@localhost").strip(),
+              "default_pct": max(0.0, float(cfg("MIN_CHANGE_PCT", "0") or 0))}
     c = sqlite3.connect(db_path(), timeout=30, isolation_level=None)  # explicit transactions
     c.execute("PRAGMA foreign_keys=ON")
     try:
@@ -248,10 +266,6 @@ def interval_minutes():
     return max(15, int(float(get_setting("check_interval_min", "60"))))
 
 
-def min_change_pct():
-    return max(0.0, float(get_setting("min_change_pct", "0")))
-
-
 MAX_LISTS_PER_USER = 10   # lists one person can follow
 MAX_LISTS_TOTAL = 50      # lists the service checks in total (keeps Amazon traffic low)
 
@@ -280,6 +294,8 @@ def remove_list(user_id, list_id):
     with db() as c:
         if not c.execute("DELETE FROM subscriptions WHERE user_id=? AND list_id=?", (user_id, list_id)).rowcount:
             raise KeyError("You don't follow that list")
+        c.execute("DELETE FROM alert_baseline WHERE user_id=? AND list_id=?", (user_id, list_id))
+        c.execute("DELETE FROM muted_items WHERE user_id=? AND list_id=?", (user_id, list_id))
         if not c.execute("SELECT 1 FROM subscriptions WHERE list_id=?", (list_id,)).fetchone():
             c.execute("DELETE FROM lists WHERE list_id=?", (list_id,))
             c.execute("DELETE FROM items WHERE list_id=?", (list_id,))
@@ -293,6 +309,39 @@ def toggle_list(user_id, list_id):
             raise KeyError("You don't follow that list")
 
 
+def needs_first_check(list_id):
+    with db() as c:
+        r = c.execute("SELECT last_ok FROM lists WHERE list_id=?", (list_id,)).fetchone()
+    return r is not None and r[0] is None
+
+
+def toggle_mute(user_id, list_id, asin):
+    """Mute or unmute alerts for one item of a list the person follows. Returns True if now muted."""
+    with db() as c:
+        if not c.execute("SELECT 1 FROM subscriptions WHERE user_id=? AND list_id=?", (user_id, list_id)).fetchone():
+            raise KeyError("You don't follow that list")
+        if not c.execute("SELECT 1 FROM items WHERE list_id=? AND asin=?", (list_id, asin)).fetchone():
+            raise KeyError("No such item on that list")
+        if c.execute("DELETE FROM muted_items WHERE user_id=? AND list_id=? AND asin=?",
+                     (user_id, list_id, asin)).rowcount:
+            return False
+        c.execute("INSERT INTO muted_items (user_id, list_id, asin) VALUES (?,?,?)", (user_id, list_id, asin))
+        return True
+
+
+def set_preferences(user_id, min_change_pct=None, email_alerts=None, display_name=None):
+    with db() as c:
+        if min_change_pct is not None:
+            v = float(min_change_pct)
+            if not 0 <= v <= 100:
+                raise ValueError("Minimum change must be between 0 and 100 %")
+            c.execute("UPDATE users SET min_change_pct=? WHERE id=?", (v, user_id))
+        if email_alerts is not None:
+            c.execute("UPDATE users SET email_alerts=? WHERE id=?", (1 if email_alerts else 0, user_id))
+        if display_name is not None:
+            c.execute("UPDATE users SET display_name=? WHERE id=?", (str(display_name).strip()[:60] or None, user_id))
+
+
 def last_run_time():
     with db() as c:
         r = c.execute("SELECT MAX(started_at) FROM runs").fetchone()
@@ -301,8 +350,11 @@ def last_run_time():
 
 # ---------- checking ----------
 
-def update_list(c, data, now, min_pct):
-    """Store one list's prices and return (first_check, changes since the last check)."""
+def update_list(c, data, now):
+    """Store one list's prices and return (first_check, changes since the last check).
+
+    The stored price is always the real one; who hears about which change is decided per
+    person in notify()."""
     lid = data["list_id"]
     known = {r["asin"]: r for r in c.execute("SELECT * FROM items WHERE list_id=?", (lid,))}
     first_run = not known
@@ -330,10 +382,7 @@ def update_list(c, data, now, min_pct):
         elif price is not None and not old["available"]:
             changes.append(("back", it, old_price))
         elif price is not None and old_price is not None and price != old_price:
-            if abs(price - old_price) / old_price * 100 >= min_pct:
-                changes.append(("down" if price < old_price else "up", it, old_price))
-            else:
-                price = old_price  # below the threshold: keep comparing with the old price
+            changes.append(("down" if price < old_price else "up", it, old_price))
         c.execute("UPDATE items SET title=?, last_price=COALESCE(?, last_price), available=?,"
                   " last_seen=?, removed=0, image=COALESCE(?, image) WHERE list_id=? AND asin=?",
                   (title, price, it["price"] is not None, now, it.get("image"), lid, asin))
@@ -344,16 +393,18 @@ def update_list(c, data, now, min_pct):
     return first_run, changes
 
 
-def check_all(dry_run=False, log=print):
-    """Check every enabled list once; email changes and problems. Returns a summary."""
+def check_all(dry_run=False, log=print, only=None):
+    """Check every followed list once (or just the list ids in `only`); email each person
+    about their changes and problems. Returns a summary."""
     dry_run = dry_run or cfg("DRY_RUN") == "1"
     now = _now()
-    min_pct = min_change_pct()
     with db() as c:
         lists = [dict(r) for r in c.execute(
             "SELECT * FROM lists l WHERE enabled=1 AND EXISTS (SELECT 1 FROM subscriptions s"
             " WHERE s.list_id=l.list_id AND s.enabled=1) ORDER BY added_at")]
-    all_changes, problems, recovered = [], [], []
+    if only is not None:
+        lists = [l for l in lists if l["list_id"] in only]
+    results, problems, recovered = [], [], []
     summary = {"started_at": now, "lists": []}
     for n, l in enumerate(lists):
         if n:
@@ -376,36 +427,94 @@ def check_all(dry_run=False, log=print):
                 c.execute("UPDATE lists SET fail_count=fail_count+1, last_error=? WHERE list_id=?", (err, lid))
                 c.execute("INSERT INTO runs VALUES (?,?,?,?,?,?)", (now, lid, label, 0, "error: " + err, 0))
             if l["fail_count"] + 1 == FAIL_ALERT_AFTER:
-                problems.append((label, err))
+                problems.append((lid, label, err))
             log("%s: %s" % (label, err))
             summary["lists"].append({"list": label, "error": err})
             continue
         with db() as c:
-            first_run, changes = update_list(c, data, now, min_pct)
+            first_run, changes = update_list(c, data, now)
             c.execute("UPDATE lists SET name=?, site=?, fail_count=0, last_ok=?, last_error=NULL"
                       " WHERE list_id=?", (data["name"], data["site"], now, lid))
             c.execute("INSERT INTO runs VALUES (?,?,?,?,?,?)",
                       (now, lid, data["name"], len(data["items"]), "ok", len(changes)))
         if l["fail_count"] >= FAIL_ALERT_AFTER:
-            recovered.append(data["name"])
+            recovered.append((lid, data["name"]))
         log("%s: %d items, %s" % (data["name"], len(data["items"]),
             "first check (baseline saved)" if first_run else "%d change(s)" % len(changes)))
         summary["lists"].append({"list": data["name"], "items": len(data["items"]), "changes": len(changes)})
-        if changes:
-            all_changes.append((data["name"], data["site"], changes))
+        results.append((data, first_run, changes))
 
-    if all_changes or problems or recovered:
-        subject, text, body = build_email(all_changes, problems, recovered)
+    emails = notify(results, problems, recovered)
+    for to, (subject, text, body) in emails:
         if dry_run:
-            log("--- email (not sent) ---\nSubject: %s\n\n%s" % (subject, text))
-        else:
-            try:
-                send_email(subject, text, body)
-                log("Email sent: " + subject)
-            except Exception as e:
-                log("Email failed: %s" % e)
-                summary["email_error"] = str(e)
+            log("--- email to user (not sent) ---\nSubject: %s\n\n%s" % (subject, text))
+            continue
+        try:
+            send_email(subject, text, body, to=to)
+            log("Email sent: " + subject)
+        except Exception as e:
+            log("Email failed: %s" % type(e).__name__)
+            summary["email_error"] = str(e)
     return summary
+
+
+def notify(results, problems=(), recovered=()):
+    """Work out each person's alerts; return [(email, (subject, text, html))].
+
+    Price changes are compared with the last price that person was told about, so small
+    steps below their threshold add up instead of being lost. Muted items and paused
+    subscriptions send nothing. List problems go to the list's followers and the admin.
+    """
+    out = []
+    with db() as c:
+        users = [dict(r) for r in c.execute(
+            "SELECT id, email, is_admin, min_change_pct FROM users WHERE disabled=0 AND email_alerts=1")]
+        for u in users:
+            subs = {r[0] for r in c.execute(
+                "SELECT list_id FROM subscriptions WHERE user_id=? AND enabled=1", (u["id"],))}
+            muted = {(r[0], r[1]) for r in c.execute(
+                "SELECT list_id, asin FROM muted_items WHERE user_id=?", (u["id"],))}
+            base = {(r[0], r[1]): r[2] for r in c.execute(
+                "SELECT list_id, asin, price FROM alert_baseline WHERE user_id=?", (u["id"],))}
+            mine = []
+            for data, first_run, changes in results:
+                lid = data["list_id"]
+                if lid not in subs:
+                    continue
+                events = []
+                touched = set()
+                for kind, it, old in changes:
+                    if kind in ("down", "up") or (lid, it["asin"]) in muted:
+                        continue
+                    events.append((kind, it, old))
+                    touched.add(it["asin"])
+                seen = set()
+                for it in data["items"]:
+                    asin, price = it.get("asin"), it.get("price")
+                    if not asin or asin in seen or price is None:
+                        continue
+                    seen.add(asin)
+                    old = base.get((lid, asin))
+                    if old is None or asin in touched:  # first sight, new or back in stock: new baseline
+                        _set_baseline(c, u["id"], lid, asin, price)
+                        continue
+                    if price == old or (lid, asin) in muted or first_run:
+                        continue
+                    if abs(price - old) / old * 100 >= u["min_change_pct"]:
+                        events.append(("down" if price < old else "up", it, old))
+                        _set_baseline(c, u["id"], lid, asin, price)
+                if events and not first_run:
+                    mine.append((data["name"], data["site"], events))
+            probs = [(label, err) for lid, label, err in problems if lid in subs or u["is_admin"]]
+            recs = [label for lid, label in recovered if lid in subs or u["is_admin"]]
+            if mine or probs or recs:
+                out.append((u["email"], build_email(mine, probs, recs)))
+    return out
+
+
+def _set_baseline(c, user_id, list_id, asin, price):
+    c.execute("INSERT OR REPLACE INTO alert_baseline (user_id, list_id, asin, price) VALUES (?,?,?,?)",
+              (user_id, list_id, asin, price))
 
 
 # ---------- email ----------
@@ -472,7 +581,7 @@ def build_email(all_changes, problems=(), recovered=()):
                 '<td style="padding:4px 0 4px 8px;white-space:nowrap"><b>{p}</b> {d}</td></tr>'.format(
                     c=COLORS[kind], l=LABELS[kind], u=url, k=kurl, t=html.escape(title[:90]),
                     o=old_txt, p=eur(it["price"]), d=html.escape(delta)))
-    dash = cfg("DASHBOARD_URL")
+    dash = cfg("BASE_URL") or cfg("DASHBOARD_URL")
     footer = 'Checked %s%s' % (datetime.now().strftime("%Y-%m-%d %H:%M"),
                                ' · <a href="%s">Dashboard</a>' % html.escape(dash) if dash else "")
     body = ('<div style="font-family:sans-serif;font-size:14px"><table style="border-collapse:collapse">%s</table>'
@@ -499,9 +608,9 @@ def send_email(subject, text, body_html=None, to=None):
         s.send_message(msg)
 
 
-def send_test_email():
-    send_email(APP_NAME + ": test email", "If you can read this, email alerts work.")
-    return cfg("MAIL_TO", cfg("SMTP_USER"))
+def send_test_email(to):
+    send_email(APP_NAME + ": test email", "If you can read this, email alerts work.", to=to)
+    return to
 
 
 # ---------- dashboard data ----------
@@ -514,6 +623,8 @@ def get_state(user_id):
             " (SELECT COUNT(*) FROM items i WHERE i.list_id=l.list_id AND i.removed=0) AS item_count"
             " FROM lists l JOIN subscriptions s ON s.list_id=l.list_id AND s.user_id=?"
             " ORDER BY s.added_at", (user_id,))]
+        muted = {(m[0], m[1]) for m in c.execute(
+            "SELECT list_id, asin FROM muted_items WHERE user_id=?", (user_id,))}
         items = []
         for r in c.execute("SELECT i.* FROM items i JOIN subscriptions s ON s.list_id=i.list_id AND s.user_id=?"
                            " WHERE i.removed=0 ORDER BY i.list_id, i.title", (user_id,)):
@@ -532,6 +643,7 @@ def get_state(user_id):
                     prev = p
                     break
             item = dict(r)
+            item["muted"] = (r["list_id"], r["asin"]) in muted
             item.update(history=hist, low=min(known) if known else None,
                         high=max(known) if known else None, prev_price=prev, checks=len(pts))
             items.append(item)
@@ -543,8 +655,6 @@ def get_state(user_id):
         "lists": lists, "items": items, "runs": runs,
         "settings": {
             "check_interval_min": interval_minutes(),
-            "min_change_pct": min_change_pct(),
-            "mail_to": cfg("MAIL_TO", cfg("SMTP_USER", "")),
             "mail_configured": bool(cfg("SMTP_USER") and cfg("SMTP_PASSWORD")),
             "site": cfg("AMAZON_SITE", "amazon.es"),
         },
@@ -558,7 +668,7 @@ def main():
     a = ap.parse_args()
     load_env(default_env_file())
     if a.test_email:
-        print("Test email sent to", send_test_email())
+        print("Test email sent to", send_test_email(cfg("MAIL_TO") or cfg("SMTP_USER")))
         return
     init_db()
     check_all(dry_run=a.dry_run)

@@ -83,15 +83,27 @@ class Scheduler:
         self.running = False
         self.last_summary = None
         self.last_manual = None
+        self.lock = threading.Lock()
+        self.pending = set()   # newly added lists to check right away
+        self.full = False      # a full check was asked for
+
+    def request(self, list_id=None):
+        """Ask for a check of one new list, or (no argument) of every list."""
+        with self.lock:
+            if list_id is None:
+                self.full = True
+            else:
+                self.pending.add(list_id)
+        self.wake.set()
 
     def plan_next(self):
         self.next_run = datetime.now() + timedelta(
             minutes=tracker.interval_minutes(), seconds=random.randint(0, 300))
 
-    def run_check(self):
+    def run_check(self, only=None):
         self.running = True
         try:
-            self.last_summary = tracker.check_all(log=log)
+            self.last_summary = tracker.check_all(log=log, only=only)
         except Exception as e:
             log("Check failed: %s (details in container log)" % type(e).__name__, traceback.format_exc())
         finally:
@@ -110,12 +122,17 @@ class Scheduler:
             self.next_run = last + interval + timedelta(seconds=random.randint(0, 300))
         log("Next check at %s" % self.next_run.strftime("%H:%M:%S"))
         while True:
-            asked = self.wake.wait(timeout=20)
-            if asked or datetime.now() >= self.next_run:
-                self.wake.clear()
+            self.wake.wait(timeout=20)
+            self.wake.clear()
+            with self.lock:
+                full, only = self.full, set(self.pending)
+                self.full, self.pending = False, set()
+            if full or datetime.now() >= self.next_run:
                 self.run_check()
                 self.plan_next()
                 log("Next check at %s" % self.next_run.strftime("%H:%M:%S"))
+            elif only:
+                self.run_check(only=only)
 
 
 SCHED = Scheduler()
@@ -372,13 +389,21 @@ class Handler(BaseHTTPRequestHandler):
                 raise HttpError(429, "The lists were checked less than %d minutes ago"
                                 % (MANUAL_CHECK_GAP.seconds // 60))
             SCHED.last_manual = datetime.now()
-            SCHED.wake.set()
+            SCHED.request()
             return self.send(200, {"ok": True})
         if path == "/api/lists":
             lid = tracker.add_list(uid, b.get("url", ""))
             log("List %s followed by user %d" % (lid, uid))
-            SCHED.wake.set()
+            if tracker.needs_first_check(lid):  # someone else's list is already being checked
+                SCHED.request(lid)
             return self.send(200, {"ok": True, "list_id": lid})
+        if len(parts) == 6 and parts[:2] == ["api", "lists"] and parts[3] == "items" and parts[5] == "mute":
+            muted = tracker.toggle_mute(uid, parts[2], parts[4])
+            return self.send(200, {"ok": True, "muted": muted})
+        if path == "/api/account":
+            tracker.set_preferences(uid, min_change_pct=b.get("min_change_pct"),
+                                    email_alerts=b.get("email_alerts"), display_name=b.get("display_name"))
+            return self.send(200, {"ok": True, "user": auth.get_user(uid)})
         if len(parts) == 4 and parts[:2] == ["api", "lists"] and parts[3] in ("delete", "toggle"):
             (tracker.remove_list if parts[3] == "delete" else tracker.toggle_list)(uid, parts[2])
             log("List %s: %s by user %d" % (parts[2], parts[3], uid))
@@ -393,14 +418,9 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("Interval must be between 15 and 1440 minutes")
                 tracker.set_setting("check_interval_min", v)
                 SCHED.plan_next()
-            if "min_change_pct" in b:
-                v = float(b["min_change_pct"])
-                if not 0 <= v <= 100:
-                    raise ValueError("Minimum change must be between 0 and 100 %")
-                tracker.set_setting("min_change_pct", v)
             return self.send(200, {"ok": True})
         if path == "/api/test-email":
-            to = tracker.send_test_email()
+            to = tracker.send_test_email(user["email"])
             log("Test email sent")
             return self.send(200, {"ok": True, "to": to})
         if path == "/api/admin/invites":

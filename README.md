@@ -4,8 +4,7 @@ Watches **shared Amazon wishlists**, stores every price in SQLite and emails you
 price drop or rise, unavailable, back in stock, added to or removed from the list.
 It comes with a small web dashboard.
 
-> **Status:** work in progress. Accounts by invitation and per-person lists work; per-person
-> alert emails are being built (alerts currently go to `MAIL_TO`).
+> **Status:** work in progress (multi-user version not yet released).
 
 Not affiliated with, endorsed by or sponsored by Amazon. "Amazon" is a trademark of Amazon.com, Inc. or its affiliates.
 
@@ -14,7 +13,8 @@ Not affiliated with, endorsed by or sponsored by Amazon. "Amazon" is a trademark
 - Dashboard: prices, change since last time, low/high, history chart (click a row), *Check now*,
   add/pause/remove lists, check interval, minimum change %, test email, recent checks, log.
 - Keepa link and 12-month Keepa chart per item, including other sellers.
-- Alert emails, plus an email when a list fails 3 checks in a row and when it works again.
+- Alert emails for each person: their own threshold (small changes add up), on/off switch, and
+  muting of single items. An email when a list fails 3 checks in a row (to its followers and the admin).
 - Accounts by invitation: each person follows their own lists; a list followed by several people is fetched once.
 - Python standard library only: no dependencies, no browser, no Amazon login.
 

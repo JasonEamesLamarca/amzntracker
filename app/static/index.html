@@ -86,6 +86,7 @@ label { color: var(--muted); }
 .auth .links { display: flex; justify-content: space-between; margin-top: 6px; }
 .who { color: var(--muted); }
 .linkbtn { border: 0; background: none; color: var(--link); padding: 0; }
+tr.item.muted td { opacity: .5; }
 .copy { width: 100%; font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; }
 @media (max-width: 760px) {
   .grid2 { grid-template-columns: 1fr; }
@@ -121,8 +122,6 @@ label { color: var(--muted); }
         <div class="row">
           <label for="interval">Check every</label><input type="number" id="interval" min="15" max="1440"> <label>minutes</label>
         </div>
-        <div class="row">
-          <label for="minpct">Ignore changes under</label><input type="number" id="minpct" min="0" max="100" step="0.5"> <label>%</label>
           <button id="saveSettings">Save</button>
         </div>
         <div class="row"><span class="meta" id="mailInfo"></span><button id="testEmail">Send test email</button></div>
@@ -140,6 +139,11 @@ label { color: var(--muted); }
       <div class="head"><h2>Your account</h2></div>
       <div class="pad">
         <div class="row meta" id="acctInfo"></div>
+        <div class="row"><label for="prefName">Name</label><input type="text" id="prefName" maxlength="60" style="flex:1"></div>
+        <div class="row"><label><input type="checkbox" id="prefAlerts"> Email me when prices change</label></div>
+        <div class="row"><label for="prefPct">Ignore changes under</label><input type="number" id="prefPct" min="0" max="100" step="0.5"> <label>%</label>
+          <button id="savePrefs">Save</button></div>
+        <p class="meta" style="margin:0 0 12px">Small changes add up: you hear about it once the price has moved that much since your last alert. Mute single items from their detail view.</p>
         <form id="pwForm" autocomplete="on">
           <input type="text" name="username" autocomplete="username" id="pwUser" hidden>
           <div class="row"><input type="password" id="pwCurrent" placeholder="Current password" autocomplete="current-password" required></div>
@@ -191,7 +195,7 @@ const when = (iso) => {
 const hm = (iso) => iso ? new Date(iso).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }) : "—";
 const stamp = (iso) => new Date(iso).toLocaleString("en-GB", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
 
-let state = null, open = new Set(), sortBy = {}, settingsDirty = false, filterText = "";
+let state = null, open = new Set(), sortBy = {}, settingsDirty = false, prefsDirty = false, filterText = "";
 // Case- and accent-insensitive, every word must match (title or ASIN).
 const fold = (s) => String(s ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 const matches = (it) => { const hay = fold(it.title + " " + it.asin); return fold(filterText).split(/\s+/).filter(Boolean).every((w) => hay.includes(w)); };
@@ -357,8 +361,8 @@ function renderLists() {
     const rows = items.map((it) => {
       const key = l.list_id + "/" + it.asin;
       const atLow = it.available && it.last_price != null && it.low != null && it.last_price <= it.low && it.checks > 1 && it.high > it.low;
-      let html = `<tr class="item" data-key="${esc(key)}">
-        <td class="prod">${it.image ? `<img src="${esc(it.image)}" alt="" loading="lazy">` : ""}<span>${esc(it.title)}</span></td>
+      let html = `<tr class="item${it.muted ? " muted" : ""}" data-key="${esc(key)}">
+        <td class="prod">${it.image ? `<img src="${esc(it.image)}" alt="" loading="lazy">` : ""}<span>${esc(it.title)}${it.muted ? ` <span class="chip">muted</span>` : ""}</span></td>
         <td class="num"><span class="price">${eur(it.available ? it.last_price : null)}</span>${atLow ? ` <span class="chip down">lowest</span>` : ""}</td>
         <td class="num">${change(it)}</td>
         <td class="num hide-sm">${eur(it.low)}</td>
@@ -376,6 +380,7 @@ function renderLists() {
             <div><span>ASIN</span><span>${esc(it.asin)}</span></div>
             <div style="margin-top:6px"><a href="https://www.${esc(l.site || "amazon.es")}/dp/${esc(it.asin)}" target="_blank" rel="noopener">Open on Amazon ↗</a></div>
             <div><a href="${esc(keepaPage(l.site, it.asin))}" target="_blank" rel="noopener">Price history on Keepa ↗</a></div>
+            <div style="margin-top:8px"><button data-mute="${esc(l.list_id)}/${esc(it.asin)}">${it.muted ? "Unmute alerts" : "Mute alerts for this item"}</button></div>
           </div></div>
           <div class="keepa"><div class="meta">Keepa, last 12 months: <span style="color:#f39c12">Amazon</span> and <span style="color:#8888dd">cheapest new offer</span> (any seller)</div>
             <a href="${esc(keepaPage(l.site, it.asin))}" target="_blank" rel="noopener"><img src="${esc(keepaChart(l.site, it.asin))}" alt="Keepa price history" loading="lazy" width="640" height="240"></a></div></td></tr>`;
@@ -406,9 +411,10 @@ function render() {
     <td class="num"><button data-act="toggle" data-id="${esc(l.list_id)}">${l.enabled ? "Pause" : "Resume"}</button>
     <button data-act="delete" data-id="${esc(l.list_id)}">Remove</button></td></tr>`).join("");
   if (me.is_admin) {
-    if (!settingsDirty) { $("interval").value = set.check_interval_min; $("minpct").value = set.min_change_pct; }
-    $("mailInfo").textContent = set.mail_configured ? `Alerts go to ${set.mail_to}` : "Email is not configured (.env)";
+    if (!settingsDirty) $("interval").value = set.check_interval_min;
+    $("mailInfo").textContent = set.mail_configured ? "Email is configured; each person gets their own alerts" : "Email is not configured (.env)";
   }
+  if (!prefsDirty) { $("prefName").value = state.user.display_name || ""; $("prefAlerts").checked = !!state.user.email_alerts; $("prefPct").value = state.user.min_change_pct; }
   $("runs").innerHTML = state.runs.map((r) => `<tr><td>${esc(stamp(r.started_at))}</td><td>${esc(r.list_name || r.list_id)}</td>
     <td class="num">${r.items ?? ""}</td><td class="num">${r.changes ?? ""}</td>
     <td class="${r.status === "ok" ? "down" : "err"}">${esc(r.status)}</td></tr>`).join("") || `<tr><td colspan="5" class="meta">No checks yet</td></tr>`;
@@ -457,6 +463,13 @@ document.addEventListener("click", async (e) => {
     try { await api(`/api/admin/users/${u.dataset.user}/${u.dataset.uact}`, {}); refresh(); } catch (err) { toast(err.message); }
     return;
   }
+  const mu = e.target.closest("button[data-mute]");
+  if (mu) {
+    const [lid, asin] = mu.dataset.mute.split("/");
+    try { const r = await api(`/api/lists/${lid}/items/${asin}/mute`, {}); toast(r.muted ? "Muted: no alerts for this item" : "Unmuted"); refresh(); }
+    catch (err) { toast(err.message); }
+    return;
+  }
   const inv = e.target.closest("button[data-invite]");
   if (inv) { try { await api(`/api/admin/invites/${inv.dataset.invite}/revoke`, {}); refresh(); } catch (err) { toast(err.message); } return; }
   const b = e.target.closest("button[data-act]");
@@ -472,10 +485,17 @@ $("addList").onclick = async () => {
 };
 $("filter").oninput = () => { filterText = $("filter").value; if (state) renderLists(); };
 $("filter").onkeydown = (e) => { if (e.key === "Escape") { $("filter").value = ""; $("filter").oninput(); } };
-$("interval").oninput = $("minpct").oninput = () => { settingsDirty = true; };
+$("interval").oninput = () => { settingsDirty = true; };
 $("saveSettings").onclick = async () => {
-  try { await api("/api/settings", { check_interval_min: +$("interval").value, min_change_pct: +$("minpct").value }); settingsDirty = false; toast("Saved"); refresh(); }
+  try { await api("/api/settings", { check_interval_min: +$("interval").value }); settingsDirty = false; toast("Saved"); refresh(); }
   catch (e) { toast(e.message); }
+};
+$("prefName").oninput = $("prefPct").oninput = $("prefAlerts").onchange = () => { prefsDirty = true; };
+$("savePrefs").onclick = async () => {
+  try {
+    const r = await api("/api/account", { display_name: $("prefName").value, email_alerts: $("prefAlerts").checked, min_change_pct: +$("prefPct").value });
+    me = r.user; prefsDirty = false; $("who").textContent = me.display_name || me.email; toast("Saved"); refresh();
+  } catch (e) { toast(e.message); }
 };
 $("testEmail").onclick = async () => { try { const r = await api("/api/test-email", {}); toast("Test email sent to " + r.to); } catch (e) { toast(e.message); } };
 

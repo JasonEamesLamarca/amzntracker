@@ -18,8 +18,8 @@ class UpdateList(unittest.TestCase):
         self.c.executescript(tracker.SCHEMA)
         self.addCleanup(self.c.close)
 
-    def run_check(self, items, min_pct=0, now="2026-01-01T00:00:00"):
-        return tracker.update_list(self.c, {"list_id": "L1", "items": items}, now, min_pct)
+    def run_check(self, items, now="2026-01-01T00:00:00"):
+        return tracker.update_list(self.c, {"list_id": "L1", "items": items}, now)
 
     def kinds(self, changes):
         return sorted((k, i["asin"]) for k, i, _ in changes)
@@ -44,14 +44,11 @@ class UpdateList(unittest.TestCase):
         _, changes = self.run_check([it("A", 11.0), it("B", 5.0), it("C", 1.0), it("D", 3.0)])
         self.assertEqual(self.kinds(changes), [("back", "A"), ("new", "C")])
 
-    def test_threshold_keeps_comparing_with_old_price(self):
+    def test_stored_price_is_always_the_real_one(self):
         self.run_check([it("A", 100.0)])
-        _, changes = self.run_check([it("A", 99.0)], min_pct=5)
-        self.assertEqual(changes, [])
-        _, changes = self.run_check([it("A", 96.0)], min_pct=5)
-        self.assertEqual(changes, [])
-        _, changes = self.run_check([it("A", 94.0)], min_pct=5)
+        _, changes = self.run_check([it("A", 99.0)])
         self.assertEqual(self.kinds(changes), [("down", "A")])
+        self.assertEqual(self.c.execute("SELECT last_price FROM items").fetchone()[0], 99.0)
 
     def test_duplicates_and_missing_asin_ignored(self):
         self.run_check([it("A", 1.0)])

@@ -121,8 +121,9 @@ def normalize_email(email):
 
 def get_user(user_id):
     with tracker.db() as c:
-        r = c.execute("SELECT id, email, display_name, is_admin, disabled, created_at,"
-                      " password_hash IS NOT NULL AS has_password FROM users WHERE id=?", (user_id,)).fetchone()
+        r = c.execute("SELECT id, email, display_name, is_admin, disabled, created_at, min_change_pct,"
+                      " email_alerts, password_hash IS NOT NULL AS has_password FROM users WHERE id=?",
+                      (user_id,)).fetchone()
     return dict(r) if r else None
 
 
