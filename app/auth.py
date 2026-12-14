@@ -7,6 +7,7 @@ import base64
 import hashlib
 import hmac
 import secrets
+import threading
 from datetime import datetime, timedelta
 
 from . import tracker
@@ -14,6 +15,15 @@ from . import tracker
 # scrypt cost (OWASP minimum: N=2**17, r=8, p=1, about 128 MiB per hash). Tests lower SCRYPT_N.
 SCRYPT_N, SCRYPT_R, SCRYPT_P = 2 ** 17, 8, 1
 PASSWORD_MIN, PASSWORD_MAX = 12, 256
+# Each hash needs 128 MiB. Without a cap, 32 simultaneous sign-in requests (the connection
+# limit) could take 4 GiB; with it, at most HASH_SLOTS run and the rest wait their turn.
+HASH_SLOTS = 2
+_hash_gate = threading.BoundedSemaphore(HASH_SLOTS)
+
+
+def _scrypt(password, salt, n, r, p):
+    with _hash_gate:
+        return hashlib.scrypt(password, salt=salt, n=n, r=r, p=p, maxmem=256 * 1024 * 1024, dklen=32)
 
 SESSION_DAYS = 30
 SESSION_TOUCH = timedelta(hours=1)  # how often last_seen/expiry are refreshed
@@ -68,7 +78,7 @@ def check_password_rules(password, email=""):
 def hash_password(password):
     salt = secrets.token_bytes(16)
     n, r, p = SCRYPT_N, SCRYPT_R, SCRYPT_P
-    h = hashlib.scrypt(password.encode(), salt=salt, n=n, r=r, p=p, maxmem=256 * 1024 * 1024, dklen=32)
+    h = _scrypt(password.encode(), salt, n, r, p)
     b64 = lambda b: base64.b64encode(b).decode()  # noqa: E731
     return "scrypt$%d$%d$%d$%s$%s" % (n, r, p, b64(salt), b64(h))
 
@@ -78,8 +88,7 @@ def verify_password(password, stored):
         alg, n, r, p, salt, want = stored.split("$")
         if alg != "scrypt":
             return False
-        got = hashlib.scrypt(password.encode(), salt=base64.b64decode(salt), n=int(n), r=int(r), p=int(p),
-                             maxmem=256 * 1024 * 1024, dklen=32)
+        got = _scrypt(password.encode(), base64.b64decode(salt), int(n), int(r), int(p))
     except (AttributeError, ValueError):
         return False
     return hmac.compare_digest(got, base64.b64decode(want))

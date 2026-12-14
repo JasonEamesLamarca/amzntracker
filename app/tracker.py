@@ -332,7 +332,10 @@ def toggle_mute(user_id, list_id, asin):
 def set_preferences(user_id, min_change_pct=None, email_alerts=None, display_name=None):
     with db() as c:
         if min_change_pct is not None:
-            v = float(min_change_pct)
+            try:
+                v = float(min_change_pct)
+            except (TypeError, ValueError):
+                raise ValueError("Minimum change must be a number")
             if not 0 <= v <= 100:
                 raise ValueError("Minimum change must be between 0 and 100 %")
             c.execute("UPDATE users SET min_change_pct=? WHERE id=?", (v, user_id))
@@ -542,7 +545,8 @@ def build_email(all_changes, problems=(), recovered=()):
     drops = [c for c in flat if c[0] == "down"]
     if len(flat) == 1:
         kind, it, _ = flat[0]
-        subject = "%s: %s – %s" % (APP_NAME, LABELS[kind].lower(), (it["title"] or it["asin"])[:60])
+        title = " ".join(str(it["title"] or it["asin"]).split())  # titles may hold line breaks
+        subject = "%s: %s – %s" % (APP_NAME, LABELS[kind].lower(), title[:60])
     elif flat:
         subject = "%s: %d changes%s" % (APP_NAME, 
             len(flat), " (%d price drop%s)" % (len(drops), "" if len(drops) == 1 else "s") if drops else "")

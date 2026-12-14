@@ -33,6 +33,40 @@ jobs:
       - name: Unit tests
         run: python -m unittest discover -s tests -t . -v
 
+  container:
+    name: Container (build, start hardened, smoke test)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Start with the example compose file
+        run: |
+          set -euo pipefail
+          cp .env.example .env
+          docker compose up -d --build
+          for i in $(seq 1 30); do
+            s=$(docker inspect -f '{{.State.Health.Status}}' amzntracker 2>/dev/null || true)
+            [ "$s" = healthy ] && break
+            sleep 3
+          done
+          docker inspect -f '{{.State.Health.Status}}' amzntracker | grep -qx healthy
+      - name: Checks
+        run: |
+          set -euo pipefail
+          [ "$(docker exec amzntracker id -u)" = 10001 ]                  # not root
+          ! docker exec amzntracker touch /srv/app/x 2>/dev/null           # read-only filesystem
+          docker exec amzntracker touch /data/x                            # database volume writable
+          curl -sf http://127.0.0.1:8090/healthz | grep -q '"ok": true'
+          [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8090/api/state)" = 401 ]
+          docker logs amzntracker 2>&1 | grep -q "SETUP CODE"
+          docker logs amzntracker 2>&1 | grep -q "Database migrated to version 3"
+      - name: Logs on failure
+        if: failure()
+        run: docker logs amzntracker 2>&1 | grep -v "SETUP CODE" | tail -50
+      - name: Stop
+        if: always()
+        run: docker compose down -v
+
   secrets:
     name: Secret scan
     runs-on: ubuntu-latest

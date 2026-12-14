@@ -326,46 +326,47 @@ class Handler(BaseHTTPRequestHandler):
 
     # --- signed-out actions ---
     def post_login(self, b):
-        token, csrf, user = auth.login(b.get("email"), b.get("password"), self.client_ip())
+        token, csrf, user = auth.login(text(b, "email"), text(b, "password"), self.client_ip())
         self.send(200, {"user": user, "csrf": csrf}, cookie=self.session_cookie(token))
 
     def post_setup(self, b):
         if not auth.admin_needs_setup():
             raise HttpError(409, "Setup is already complete")
-        auth.check_setup_code(b.get("code", ""), CONFIG["setup_code"], self.client_ip())
-        uid = auth.complete_setup(b.get("password"), b.get("email"))
+        auth.check_setup_code(text(b, "code"), CONFIG["setup_code"], self.client_ip())
+        uid = auth.complete_setup(text(b, "password"), text(b, "email") or None)
         CONFIG["setup_code"] = None
         log("Admin account set up")
         token, csrf = auth.create_session(uid)
         self.send(200, {"user": auth.get_user(uid), "csrf": csrf}, cookie=self.session_cookie(token))
 
     def post_invite_info(self, b):
-        self.send(200, auth.invite_info(b.get("token")))
+        self.send(200, auth.invite_info(text(b, "token")))
 
     def post_invite_accept(self, b):
-        token, csrf, user = auth.accept_invite(b.get("token"), b.get("email"), b.get("display_name"),
-                                               b.get("password"))
+        token, csrf, user = auth.accept_invite(text(b, "token"), text(b, "email"), text(b, "display_name"),
+                                               text(b, "password"))
         log("New account from an invite: user %d" % user["id"])
         self.send(200, {"user": user, "csrf": csrf}, cookie=self.session_cookie(token))
 
     def post_forgot(self, b):
+        email = text(b, "email")
         self.link("")  # fail early if links can't be built
-        found = auth.request_reset(b.get("email"), self.client_ip())
+        found = auth.request_reset(email, self.client_ip())
         if found:
             u, token = found
             link = self.link("reset=" + token)
-            text = ("Someone (hopefully you) asked to reset your amznTracker password.\n\n"
+            message = ("Someone (hopefully you) asked to reset your amznTracker password.\n\n"
                     "Choose a new one here (valid for %d hour):\n%s\n\n"
                     "If it wasn't you, ignore this email; your password stays the same." % (auth.RESET_HOURS, link))
             try:
-                tracker.send_email("amznTracker: reset your password", text, to=u["email"])
+                tracker.send_email("amznTracker: reset your password", message, to=u["email"])
             except Exception as e:
                 log("Password reset email failed: %s" % type(e).__name__, traceback.format_exc())
         # Same answer whether or not the account exists.
         self.send(200, {"ok": True})
 
     def post_reset(self, b):
-        token, csrf, user = auth.reset_password(b.get("token"), b.get("password"))
+        token, csrf, user = auth.reset_password(text(b, "token"), text(b, "password"))
         log("Password reset used: user %d" % user["id"])
         self.send(200, {"user": user, "csrf": csrf}, cookie=self.session_cookie(token))
 
@@ -378,7 +379,7 @@ class Handler(BaseHTTPRequestHandler):
             auth.logout(token, everywhere=bool(b.get("everywhere")))
             return self.send(200, {"ok": True}, cookie=self.session_cookie(None))
         if path == "/api/password":
-            new_token, csrf = auth.change_password(uid, b.get("current"), b.get("new"), keep_token=True)
+            new_token, csrf = auth.change_password(uid, text(b, "current"), text(b, "new"), keep_token=True)
             return self.send(200, {"ok": True, "csrf": csrf}, cookie=self.session_cookie(new_token))
         if path == "/api/check":
             if SCHED.running:
@@ -392,7 +393,7 @@ class Handler(BaseHTTPRequestHandler):
             SCHED.request()
             return self.send(200, {"ok": True})
         if path == "/api/lists":
-            lid = tracker.add_list(uid, b.get("url", ""))
+            lid = tracker.add_list(uid, text(b, "url"))
             log("List %s followed by user %d" % (lid, uid))
             if tracker.needs_first_check(lid):  # someone else's list is already being checked
                 SCHED.request(lid)
@@ -401,8 +402,9 @@ class Handler(BaseHTTPRequestHandler):
             muted = tracker.toggle_mute(uid, parts[2], parts[4])
             return self.send(200, {"ok": True, "muted": muted})
         if path == "/api/account":
+            name = text(b, "display_name", None) if "display_name" in b else None
             tracker.set_preferences(uid, min_change_pct=b.get("min_change_pct"),
-                                    email_alerts=b.get("email_alerts"), display_name=b.get("display_name"))
+                                    email_alerts=b.get("email_alerts"), display_name=name)
             return self.send(200, {"ok": True, "user": auth.get_user(uid)})
         if len(parts) == 4 and parts[:2] == ["api", "lists"] and parts[3] in ("delete", "toggle"):
             (tracker.remove_list if parts[3] == "delete" else tracker.toggle_list)(uid, parts[2])
@@ -413,7 +415,10 @@ class Handler(BaseHTTPRequestHandler):
             raise HttpError(403, "Admins only")
         if path == "/api/settings":
             if "check_interval_min" in b:
-                v = int(b["check_interval_min"])
+                try:
+                    v = int(b["check_interval_min"])
+                except (TypeError, ValueError):
+                    raise ValueError("Interval must be a whole number of minutes")
                 if not 15 <= v <= 1440:
                     raise ValueError("Interval must be between 15 and 1440 minutes")
                 tracker.set_setting("check_interval_min", v)
@@ -424,7 +429,7 @@ class Handler(BaseHTTPRequestHandler):
             log("Test email sent")
             return self.send(200, {"ok": True, "to": to})
         if path == "/api/admin/invites":
-            iid, tok = auth.create_invite(uid, b.get("email") or None)
+            iid, tok = auth.create_invite(uid, text(b, "email") or None)
             log("Invite %d created" % iid)
             return self.send(200, {"ok": True, "id": iid, "link": self.invite_link(tok)})
         if len(parts) == 5 and parts[:3] == ["api", "admin", "invites"] and parts[4] == "revoke":
@@ -443,6 +448,16 @@ class Handler(BaseHTTPRequestHandler):
     def invite_link(self, token):
         base = CONFIG["base_url"] or "http://%s" % self.headers.get("Host", "localhost")
         return base.rstrip("/") + "/#invite=" + token
+
+
+def text(b, key, default=""):
+    """A JSON field that must be a string (or absent). Anything else is a 400, not a crash."""
+    v = b.get(key, default)
+    if v is None:
+        return default
+    if not isinstance(v, str):
+        raise ValueError("%s must be text" % key)
+    return v
 
 
 def _int(s):

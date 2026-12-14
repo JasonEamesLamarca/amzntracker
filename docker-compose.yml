@@ -1,5 +1,5 @@
 # Example deployment. Build: docker compose build   Start: docker compose up -d
-# Put your settings in ./.env (see .env.example).
+# Put your settings in ./.env (see .env.example). The setup code is in: docker logs amzntracker
 services:
   amzntracker:
     build: .
@@ -7,7 +7,7 @@ services:
     container_name: amzntracker
     restart: unless-stopped
     ports:
-      - "127.0.0.1:8090:8090"   # put a TLS reverse proxy in front if you expose it
+      - "127.0.0.1:8090:8090"   # only this machine; put a TLS reverse proxy in front to expose it
     env_file: ./.env
     environment:
       TZ: Europe/Madrid
@@ -15,4 +15,19 @@ services:
       DB_PATH: /data/prices.db
       ENV_FILE: /nonexistent
     volumes:
-      - ./data:/data
+      - amzntracker-data:/data  # a named volume starts owned by the image's non-root user
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 512m             # two password hashes at a time need ~256 MiB
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+volumes:
+  amzntracker-data:
