@@ -104,6 +104,10 @@ class CheckAll(unittest.TestCase):
         p = mock.patch.dict(os.environ, env)
         p.start()
         self.addCleanup(p.stop)
+        for target in ("builtins.print", "app.tracker.time.sleep"):
+            patcher = mock.patch(target)
+            patcher.start()
+            self.addCleanup(patcher.stop)
         tracker.init_db()
 
     def data(self, items):
@@ -129,7 +133,7 @@ class CheckAll(unittest.TestCase):
             summary = tracker.check_all(log=lambda *a: None)
         send.assert_not_called()
         self.assertIn("error", summary["lists"][0])
-        state = tracker.get_state()
+        state = tracker.get_state(tracker.default_user_id())
         self.assertEqual([i["asin"] for i in state["items"]], ["A"])
 
     def test_problem_email_after_three_failures(self):

@@ -65,6 +65,31 @@ CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
 """
 
 
+# Versioned migrations (PRAGMA user_version). Each runs once, in one transaction,
+# after a copy of the database is saved next to it.
+MIGRATIONS = {
+    # 1: multi-user. Lists become shared and fetched once; people follow them through
+    # subscriptions. Existing lists are given to the first (admin) user.
+    1: """
+CREATE TABLE users (
+    id INTEGER PRIMARY KEY, email TEXT NOT NULL UNIQUE COLLATE NOCASE, display_name TEXT,
+    password_hash TEXT, is_admin INTEGER NOT NULL DEFAULT 0, disabled INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL);
+CREATE TABLE subscriptions (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    list_id TEXT NOT NULL REFERENCES lists(list_id) ON DELETE CASCADE,
+    enabled INTEGER NOT NULL DEFAULT 1, added_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, list_id));
+CREATE INDEX subscriptions_list ON subscriptions(list_id);
+INSERT INTO users (email, display_name, is_admin, created_at) VALUES (:admin_email, 'admin', 1, :now);
+INSERT INTO subscriptions (user_id, list_id, enabled, added_at)
+    SELECT (SELECT id FROM users WHERE is_admin=1), list_id, enabled, COALESCE(added_at, :now) FROM lists;
+UPDATE lists SET enabled=1;
+""",
+}
+SCHEMA_VERSION = max(MIGRATIONS)
+
+
 def db_path():
     return os.path.expanduser(cfg("DB_PATH", "prices.db"))
 
@@ -73,6 +98,7 @@ def db_path():
 def db():
     c = sqlite3.connect(db_path(), timeout=30)
     c.row_factory = sqlite3.Row
+    c.execute("PRAGMA foreign_keys=ON")
     try:
         yield c
         c.commit()
@@ -106,6 +132,83 @@ def init_db():
             c.execute("INSERT OR IGNORE INTO lists (list_id, site, added_at) VALUES (?,?,?)", (lid, s, now))
         c.execute("INSERT OR IGNORE INTO lists (list_id, site, added_at)"
                   " SELECT DISTINCT list_id, ?, ? FROM items", (site, now))
+    migrate()
+    # Lists from WISHLISTS in .env are followed by the admin (as before the migration).
+    if refs:
+        uid = default_user_id()
+        with db() as c:
+            for ref in refs:
+                lid, _ = parse_list_ref(ref, site)
+                c.execute("INSERT OR IGNORE INTO subscriptions (user_id, list_id, added_at) VALUES (?,?,?)",
+                          (uid, lid, now))
+
+
+def schema_version():
+    with db() as c:
+        return c.execute("PRAGMA user_version").fetchone()[0]
+
+
+def backup_db(suffix):
+    """Copy the database to <db>.<suffix> with SQLite's online backup; returns the path."""
+    dest = "%s.%s" % (db_path(), suffix)
+    src, dst = sqlite3.connect(db_path()), sqlite3.connect(dest)
+    try:
+        src.backup(dst)
+    finally:
+        dst.close()
+        src.close()
+    return dest
+
+
+def migrate(log=None):
+    """Bring the database to SCHEMA_VERSION. Safe to call on every start."""
+    log = log or print
+    current = schema_version()
+    if current >= SCHEMA_VERSION:
+        return
+    with db() as c:
+        has_data = c.execute("SELECT EXISTS(SELECT 1 FROM items) OR EXISTS(SELECT 1 FROM prices)").fetchone()[0]
+    if has_data:
+        log("Database copy saved before migration: %s" % backup_db(
+            "pre-v%d-%s" % (SCHEMA_VERSION, datetime.now().strftime("%Y%m%d-%H%M%S"))))
+    params = {"now": _now(), "admin_email": (cfg("ADMIN_EMAIL") or cfg("MAIL_TO") or "admin@localhost").strip()}
+    c = sqlite3.connect(db_path(), timeout=30, isolation_level=None)  # explicit transactions
+    c.execute("PRAGMA foreign_keys=ON")
+    try:
+        for version in range(current + 1, SCHEMA_VERSION + 1):
+            c.execute("BEGIN IMMEDIATE")
+            try:
+                for stmt in _statements(MIGRATIONS[version]):
+                    c.execute(stmt, {k: v for k, v in params.items() if ":" + k in stmt})
+                c.execute("PRAGMA user_version=%d" % version)
+                c.execute("COMMIT")
+            except Exception:
+                c.execute("ROLLBACK")
+                raise
+            log("Database migrated to version %d" % version)
+    finally:
+        c.close()
+
+
+def _statements(script):
+    out, buf = [], ""
+    for line in script.splitlines(keepends=True):
+        buf += line
+        if sqlite3.complete_statement(buf):
+            out.append(buf.strip())
+            buf = ""
+    if buf.strip():
+        raise ValueError("Incomplete SQL statement in migration")
+    return out
+
+
+def default_user_id():
+    """The admin user: owner of everything until accounts and sign-in exist."""
+    with db() as c:
+        r = c.execute("SELECT id FROM users WHERE is_admin=1 ORDER BY id LIMIT 1").fetchone()
+    if r is None:
+        raise RuntimeError("No admin user in the database")
+    return r[0]
 
 
 def _now():
@@ -131,22 +234,33 @@ def min_change_pct():
     return max(0.0, float(get_setting("min_change_pct", "0")))
 
 
-def add_list(ref):
+def add_list(user_id, ref):
+    """Follow a list; it is fetched once however many people follow it."""
     lid, site = parse_list_ref(ref, cfg("AMAZON_SITE", "amazon.es"))
+    now = _now()
     with db() as c:
-        c.execute("INSERT OR IGNORE INTO lists (list_id, site, added_at) VALUES (?,?,?)", (lid, site, _now()))
+        c.execute("INSERT OR IGNORE INTO lists (list_id, site, added_at) VALUES (?,?,?)", (lid, site, now))
+        c.execute("INSERT OR IGNORE INTO subscriptions (user_id, list_id, added_at) VALUES (?,?,?)",
+                  (user_id, lid, now))
     return lid
 
 
-def remove_list(list_id):
+def remove_list(user_id, list_id):
+    """Stop following a list. When nobody follows it any more, drop it and its items."""
     with db() as c:
-        c.execute("DELETE FROM lists WHERE list_id=?", (list_id,))
-        c.execute("DELETE FROM items WHERE list_id=?", (list_id,))
+        if not c.execute("DELETE FROM subscriptions WHERE user_id=? AND list_id=?", (user_id, list_id)).rowcount:
+            raise KeyError("You don't follow that list")
+        if not c.execute("SELECT 1 FROM subscriptions WHERE list_id=?", (list_id,)).fetchone():
+            c.execute("DELETE FROM lists WHERE list_id=?", (list_id,))
+            c.execute("DELETE FROM items WHERE list_id=?", (list_id,))
 
 
-def toggle_list(list_id):
+def toggle_list(user_id, list_id):
+    """Pause or resume one person's alerts for a list (the list is checked while anyone follows it)."""
     with db() as c:
-        c.execute("UPDATE lists SET enabled=1-enabled WHERE list_id=?", (list_id,))
+        if not c.execute("UPDATE subscriptions SET enabled=1-enabled WHERE user_id=? AND list_id=?",
+                         (user_id, list_id)).rowcount:
+            raise KeyError("You don't follow that list")
 
 
 def last_run_time():
@@ -206,7 +320,9 @@ def check_all(dry_run=False, log=print):
     now = _now()
     min_pct = min_change_pct()
     with db() as c:
-        lists = [dict(r) for r in c.execute("SELECT * FROM lists WHERE enabled=1 ORDER BY added_at")]
+        lists = [dict(r) for r in c.execute(
+            "SELECT * FROM lists l WHERE enabled=1 AND EXISTS (SELECT 1 FROM subscriptions s"
+            " WHERE s.list_id=l.list_id AND s.enabled=1) ORDER BY added_at")]
     all_changes, problems, recovered = [], [], []
     summary = {"started_at": now, "lists": []}
     for n, l in enumerate(lists):
@@ -360,13 +476,17 @@ def send_test_email():
 
 # ---------- dashboard data ----------
 
-def get_state():
+def get_state(user_id):
+    """Dashboard data for one person: only the lists they follow."""
     with db() as c:
         lists = [dict(r) for r in c.execute(
-            "SELECT l.*, (SELECT COUNT(*) FROM items i WHERE i.list_id=l.list_id AND i.removed=0) AS item_count"
-            " FROM lists l ORDER BY added_at")]
+            "SELECT l.list_id, l.site, l.name, s.added_at, s.enabled, l.fail_count, l.last_ok, l.last_error,"
+            " (SELECT COUNT(*) FROM items i WHERE i.list_id=l.list_id AND i.removed=0) AS item_count"
+            " FROM lists l JOIN subscriptions s ON s.list_id=l.list_id AND s.user_id=?"
+            " ORDER BY s.added_at", (user_id,))]
         items = []
-        for r in c.execute("SELECT * FROM items WHERE removed=0 ORDER BY list_id, title"):
+        for r in c.execute("SELECT i.* FROM items i JOIN subscriptions s ON s.list_id=i.list_id AND s.user_id=?"
+                           " WHERE i.removed=0 ORDER BY i.list_id, i.title", (user_id,)):
             pts = c.execute("SELECT checked_at, price FROM prices WHERE list_id=? AND asin=?"
                             " ORDER BY checked_at", (r["list_id"], r["asin"])).fetchall()
             hist = []  # keep only the points where the price changed, plus the latest one
@@ -386,8 +506,9 @@ def get_state():
                         high=max(known) if known else None, prev_price=prev, checks=len(pts))
             items.append(item)
         runs = [dict(r) for r in c.execute(
-            "SELECT started_at, list_id, list_name, items, status, changes FROM runs"
-            " ORDER BY rowid DESC LIMIT 40")]
+            "SELECT r.started_at, r.list_id, r.list_name, r.items, r.status, r.changes FROM runs r"
+            " JOIN subscriptions s ON s.list_id=r.list_id AND s.user_id=?"
+            " ORDER BY r.rowid DESC LIMIT 40", (user_id,))]
     return {
         "lists": lists, "items": items, "runs": runs,
         "settings": {

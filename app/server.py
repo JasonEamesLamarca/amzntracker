@@ -145,7 +145,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path in ("/", "/index.html"):
             return self.send(200, INDEX_HTML, "text/html")
         if self.path == "/api/state":
-            state = tracker.get_state()
+            state = tracker.get_state(tracker.default_user_id())
             state["status"] = {
                 "running": SCHED.running,
                 "next_run": SCHED.next_run.isoformat(timespec="seconds") if SCHED.next_run else None,
@@ -171,12 +171,12 @@ class Handler(BaseHTTPRequestHandler):
                 SCHED.wake.set()
                 return self.send(200, {"ok": True})
             if self.path == "/api/lists":
-                lid = tracker.add_list(b.get("url", ""))
+                lid = tracker.add_list(tracker.default_user_id(), b.get("url", ""))
                 log("List added: %s" % lid)
                 SCHED.wake.set()
                 return self.send(200, {"ok": True, "list_id": lid})
             if len(parts) == 4 and parts[:2] == ["api", "lists"] and parts[3] in ("delete", "toggle"):
-                (tracker.remove_list if parts[3] == "delete" else tracker.toggle_list)(parts[2])
+                (tracker.remove_list if parts[3] == "delete" else tracker.toggle_list)(tracker.default_user_id(), parts[2])
                 log("List %s: %s" % (parts[2], parts[3]))
                 return self.send(200, {"ok": True})
             if self.path == "/api/settings":
@@ -198,7 +198,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, {"ok": True, "to": to})
             self.send(404, {"error": "not found"})
         except (ValueError, KeyError) as e:
-            self.send(400, {"error": str(e)})
+            self.send(400, {"error": str(e.args[0]) if e.args else type(e).__name__})
         except Exception as e:
             log("Request %s failed: %s (details in container log)" % (self.path, type(e).__name__),
                 traceback.format_exc())
