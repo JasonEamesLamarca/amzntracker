@@ -86,6 +86,24 @@ INSERT INTO subscriptions (user_id, list_id, enabled, added_at)
     SELECT (SELECT id FROM users WHERE is_admin=1), list_id, enabled, COALESCE(added_at, :now) FROM lists;
 UPDATE lists SET enabled=1;
 """,
+    # 2: sign-in. Only SHA-256 hashes of tokens are stored.
+    2: """
+CREATE TABLE sessions (
+    token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    csrf_token TEXT NOT NULL, created_at TEXT NOT NULL, last_seen TEXT NOT NULL, expires_at TEXT NOT NULL);
+CREATE INDEX sessions_user ON sessions(user_id);
+CREATE TABLE invites (
+    id INTEGER PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE,
+    created_by INTEGER REFERENCES users(id) ON DELETE SET NULL, email TEXT COLLATE NOCASE,
+    created_at TEXT NOT NULL, expires_at TEXT NOT NULL, used_at TEXT,
+    used_by INTEGER REFERENCES users(id) ON DELETE SET NULL);
+CREATE TABLE password_resets (
+    token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL, expires_at TEXT NOT NULL, used_at TEXT);
+CREATE TABLE attempts (kind TEXT NOT NULL, key TEXT NOT NULL, at TEXT NOT NULL);
+ALTER TABLE users ADD COLUMN last_login TEXT;
+CREATE INDEX attempts_lookup ON attempts(kind, key, at);
+""",
 }
 SCHEMA_VERSION = max(MIGRATIONS)
 
@@ -234,11 +252,23 @@ def min_change_pct():
     return max(0.0, float(get_setting("min_change_pct", "0")))
 
 
+MAX_LISTS_PER_USER = 10   # lists one person can follow
+MAX_LISTS_TOTAL = 50      # lists the service checks in total (keeps Amazon traffic low)
+
+
 def add_list(user_id, ref):
     """Follow a list; it is fetched once however many people follow it."""
     lid, site = parse_list_ref(ref, cfg("AMAZON_SITE", "amazon.es"))
     now = _now()
     with db() as c:
+        if c.execute("SELECT 1 FROM subscriptions WHERE user_id=? AND list_id=?", (user_id, lid)).fetchone():
+            raise ValueError("You already follow that list")
+        if c.execute("SELECT COUNT(*) FROM subscriptions WHERE user_id=?", (user_id,)).fetchone()[0] \
+                >= MAX_LISTS_PER_USER:
+            raise ValueError("You can follow at most %d lists" % MAX_LISTS_PER_USER)
+        if not c.execute("SELECT 1 FROM lists WHERE list_id=?", (lid,)).fetchone() and \
+                c.execute("SELECT COUNT(*) FROM lists").fetchone()[0] >= MAX_LISTS_TOTAL:
+            raise ValueError("The tracker is full (%d lists). Ask the admin." % MAX_LISTS_TOTAL)
         c.execute("INSERT OR IGNORE INTO lists (list_id, site, added_at) VALUES (?,?,?)", (lid, site, now))
         c.execute("INSERT OR IGNORE INTO subscriptions (user_id, list_id, added_at) VALUES (?,?,?)",
                   (user_id, lid, now))
@@ -452,14 +482,14 @@ def build_email(all_changes, problems=(), recovered=()):
     return subject, "\n".join(text), body
 
 
-def send_email(subject, text, body_html=None):
+def send_email(subject, text, body_html=None, to=None):
     user, password = cfg("SMTP_USER"), cfg("SMTP_PASSWORD")
     if not user or not password:
         raise RuntimeError("SMTP_USER / SMTP_PASSWORD not set")
     msg = EmailMessage()
     msg["Subject"] = subject
     msg["From"] = cfg("MAIL_FROM", user)
-    msg["To"] = cfg("MAIL_TO", user)
+    msg["To"] = to or cfg("MAIL_TO", user)
     msg.set_content(text)
     if body_html:
         msg.add_alternative(body_html, subtype="html")

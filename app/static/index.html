@@ -78,6 +78,15 @@ label { color: var(--muted); }
   color: var(--bg); padding: 8px 14px; border-radius: 8px; opacity: 0; transition: opacity .2s; pointer-events: none; }
 .toast.show { opacity: .95; }
 .empty { padding: 30px 16px; color: var(--muted); text-align: center; }
+[hidden] { display: none !important; }
+.auth { max-width: 380px; margin: 8vh auto 0; }
+.auth h1 { justify-content: center; margin-bottom: 18px; }
+.auth form { display: flex; flex-direction: column; gap: 10px; }
+.auth input { width: 100%; }
+.auth .links { display: flex; justify-content: space-between; margin-top: 6px; }
+.who { color: var(--muted); }
+.linkbtn { border: 0; background: none; color: var(--link); padding: 0; }
+.copy { width: 100%; font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; }
 @media (max-width: 760px) {
   .grid2 { grid-template-columns: 1fr; }
   .hide-sm { display: none; }
@@ -86,11 +95,16 @@ label { color: var(--muted); }
 </style>
 </head>
 <body>
-<div class="wrap">
+<div class="wrap auth" id="authView" hidden>
+  <h1><svg class="logo" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#e47911"/><path d="M7 21l6-6 4 4 8-9" stroke="#fff" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>amznTracker</h1>
+  <div class="card"><div class="pad" id="authBox"></div></div>
+</div>
+<div class="wrap" id="app" hidden>
   <header>
     <h1><svg class="logo" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#e47911"/><path d="M7 21l6-6 4 4 8-9" stroke="#fff" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>amznTracker</h1>
     <div class="status" id="status">Loading…</div>
     <button class="primary" id="checkNow">Check now</button>
+    <span class="who" id="who"></span><button id="logout">Sign out</button>
   </header>
 
   <div class="filter"><input type="search" id="filter" placeholder="Filter products (name or ASIN)…" autocomplete="off"><span class="meta" id="filterInfo"></span></div>
@@ -98,11 +112,13 @@ label { color: var(--muted); }
 
   <div class="grid2">
     <div class="card">
-      <div class="head"><h2>Settings</h2></div>
+      <div class="head"><h2>Lists</h2></div>
       <div class="pad">
         <div class="row"><input type="url" id="newList" placeholder="Shared wishlist URL (amazon.es/hz/wishlist/ls/…)"><button id="addList">Add list</button></div>
         <table class="lists-table"><tbody id="listRows"></tbody></table>
-        <div class="row" style="margin-top:14px">
+        <div class="admin-only">
+        <h3 class="meta" style="margin:16px 0 8px">Service settings (all users)</h3>
+        <div class="row">
           <label for="interval">Check every</label><input type="number" id="interval" min="15" max="1440"> <label>minutes</label>
         </div>
         <div class="row">
@@ -110,6 +126,7 @@ label { color: var(--muted); }
           <button id="saveSettings">Save</button>
         </div>
         <div class="row"><span class="meta" id="mailInfo"></span><button id="testEmail">Send test email</button></div>
+        </div>
       </div>
     </div>
     <div class="card">
@@ -118,7 +135,39 @@ label { color: var(--muted); }
     </div>
   </div>
 
-  <div class="card">
+  <div class="grid2">
+    <div class="card">
+      <div class="head"><h2>Your account</h2></div>
+      <div class="pad">
+        <div class="row meta" id="acctInfo"></div>
+        <form id="pwForm" autocomplete="on">
+          <input type="text" name="username" autocomplete="username" id="pwUser" hidden>
+          <div class="row"><input type="password" id="pwCurrent" placeholder="Current password" autocomplete="current-password" required></div>
+          <div class="row"><input type="password" id="pwNew" placeholder="New password (12+ characters)" autocomplete="new-password" minlength="12" required>
+            <button type="submit">Change password</button></div>
+        </form>
+        <div class="row"><button id="logoutAll">Sign out on every device</button></div>
+      </div>
+    </div>
+    <div class="card admin-only">
+      <div class="head"><h2>Invites</h2><span class="meta">Single use, valid 7 days</span></div>
+      <div class="pad">
+        <div class="row"><input type="email" id="inviteEmail" placeholder="Their email (optional)" style="flex:1">
+          <button id="makeInvite">Create invite link</button></div>
+        <div class="row" id="inviteOut" hidden><input class="copy" id="inviteLink" readonly>
+          <span class="meta">Send this link yourself; it is shown only once.</span></div>
+        <table class="lists-table"><tbody id="inviteRows"></tbody></table>
+      </div>
+    </div>
+  </div>
+
+  <div class="card admin-only">
+    <div class="head"><h2>Users</h2><span class="meta" id="limitsInfo"></span></div>
+    <table><thead><tr><th>Email</th><th>Name</th><th class="num">Lists</th><th>Last seen</th><th>Status</th><th></th></tr></thead>
+      <tbody id="userRows"></tbody></table>
+  </div>
+
+  <div class="card admin-only">
     <div class="head"><h2>Service log</h2></div>
     <pre class="log" id="log"></pre>
   </div>
@@ -155,12 +204,94 @@ const keepaChart = (site, asin) => `https://graph.keepa.com/pricehistory.png?asi
 
 function toast(msg) { const t = $("toast"); t.textContent = msg; t.classList.add("show"); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), 3000); }
 
+let csrf = "", me = null, pending = null;  // pending: invite/reset token taken from the URL fragment
+
 async function api(path, body) {
-  const r = await fetch(path, body === undefined ? {} : {
-    method: "POST", headers: { "Content-Type": "application/json", "X-Requested-With": "fetch" }, body: JSON.stringify(body) });
+  const headers = { "Content-Type": "application/json", "X-Requested-With": "fetch" };
+  if (csrf) headers["X-CSRF-Token"] = csrf;
+  const r = await fetch(path, body === undefined ? {} : { method: "POST", headers, body: JSON.stringify(body) });
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.error || r.statusText);
+  if (r.status === 401 && me) { signedOut(); }
+  if (!r.ok) { const e = new Error(j.error || r.statusText); e.status = r.status; e.data = j; throw e; }
   return j;
+}
+
+// ---------- signed-out views ----------
+const field = (id, type, label, auto, extra = "") =>
+  `<input id="${id}" type="${type}" placeholder="${label}" autocomplete="${auto}" required ${extra}>`;
+const AUTH = {
+  login: () => `<form id="authForm"><b>Sign in</b>
+      ${field("aEmail", "email", "Email", "username")}${field("aPass", "password", "Password", "current-password")}
+      <button class="primary" type="submit">Sign in</button></form>
+      <div class="links"><button class="linkbtn" data-view="forgot">Forgot password?</button></div>`,
+  setup: () => `<form id="authForm"><b>First-time setup</b>
+      <span class="meta">Enter the setup code from the service's container log, then choose the admin password.</span>
+      ${field("aCode", "text", "Setup code", "off")}
+      <input id="aEmail" type="email" placeholder="Admin email (leave empty to keep the current one)" autocomplete="username">
+      ${field("aPass", "password", "New password (12+ characters)", "new-password", 'minlength="12"')}
+      <button class="primary" type="submit">Save and sign in</button></form>`,
+  invite: (info) => `<form id="authForm"><b>Create your account</b>
+      <span class="meta">You were invited to amznTracker. Choose how you sign in.</span>
+      ${info.email ? `<input id="aEmail" type="email" value="${esc(info.email)}" autocomplete="username" readonly>` : field("aEmail", "email", "Email", "username")}
+      <input id="aName" type="text" placeholder="Your name (optional)" autocomplete="nickname" maxlength="60">
+      ${field("aPass", "password", "Password (12+ characters)", "new-password", 'minlength="12"')}
+      <button class="primary" type="submit">Create account</button></form>`,
+  forgot: () => `<form id="authForm"><b>Reset your password</b>
+      <span class="meta">We'll email you a link that works for one hour.</span>
+      ${field("aEmail", "email", "Email", "username")}
+      <button class="primary" type="submit">Send reset link</button></form>
+      <div class="links"><button class="linkbtn" data-view="login">Back to sign in</button></div>`,
+  reset: () => `<form id="authForm"><b>Choose a new password</b>
+      ${field("aPass", "password", "New password (12+ characters)", "new-password", 'minlength="12"')}
+      <button class="primary" type="submit">Save and sign in</button></form>`,
+  message: (text) => `<p>${esc(text)}</p><div class="links"><button class="linkbtn" data-view="login">Back to sign in</button></div>`,
+};
+let view = "login";
+function showAuth(v, arg) {
+  view = v;
+  $("app").hidden = true; $("authView").hidden = false;
+  $("authBox").innerHTML = AUTH[v](arg || {});
+  const f = $("authBox").querySelector("input:not([readonly])"); if (f) f.focus();
+}
+function signedOut() {
+  me = null; csrf = ""; state = null; open.clear();
+  $("inviteOut").hidden = true; $("inviteLink").value = ""; $("lists").innerHTML = "";
+  boot();
+}
+async function signedIn(r) { me = r.user; csrf = r.csrf; pending = null; await showApp(); }
+
+$("authBox").addEventListener("click", (e) => { const b = e.target.closest("[data-view]"); if (b) showAuth(b.dataset.view); });
+$("authBox").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const v = (id) => ($(id) ? $(id).value : "");
+  const btn = $("authBox").querySelector("button[type=submit]"); btn.disabled = true;
+  try {
+    if (view === "login") await signedIn(await api("/api/login", { email: v("aEmail"), password: v("aPass") }));
+    else if (view === "setup") await signedIn(await api("/api/setup", { code: v("aCode"), email: v("aEmail"), password: v("aPass") }));
+    else if (view === "invite") await signedIn(await api("/api/invite/accept", { token: pending, email: v("aEmail"), display_name: v("aName"), password: v("aPass") }));
+    else if (view === "reset") await signedIn(await api("/api/password/reset", { token: pending, password: v("aPass") }));
+    else if (view === "forgot") { await api("/api/password/forgot", { email: v("aEmail") }); showAuth("message", "If that email has an account, a reset link is on its way."); }
+  } catch (err) { toast(err.message); btn.disabled = false; }
+});
+
+async function boot() {
+  // Invite and reset links carry their token in the fragment (never sent to the server or in logs).
+  const m = location.hash.match(/^#(invite|reset)=([A-Za-z0-9_-]{20,100})$/);
+  if (m) { pending = m[2]; history.replaceState(null, "", location.pathname); }
+  const kind = m ? m[1] : null;
+  try {
+    const r = await api("/api/me");
+    if (!kind) return signedIn(r);
+    me = r.user; csrf = r.csrf;  // signed in already but following a link: handle the link
+  } catch (err) {
+    if (err.status !== 401) { $("authView").hidden = false; $("authBox").textContent = "Can't reach the tracker: " + err.message; return; }
+    if (err.data && err.data.setup_needed && !kind) return showAuth("setup");
+  }
+  if (kind === "invite") {
+    try { showAuth("invite", await api("/api/invite/info", { token: pending })); }
+    catch (err) { showAuth("message", err.message); }
+  } else if (kind === "reset") showAuth("reset");
+  else showAuth("login");
 }
 
 // Price history as a step line (prices hold until the next change).
@@ -274,17 +405,45 @@ function render() {
     <td>${esc(l.name || l.list_id)} <span class="meta">${esc(l.list_id)}</span></td>
     <td class="num"><button data-act="toggle" data-id="${esc(l.list_id)}">${l.enabled ? "Pause" : "Resume"}</button>
     <button data-act="delete" data-id="${esc(l.list_id)}">Remove</button></td></tr>`).join("");
-  if (!settingsDirty) { $("interval").value = set.check_interval_min; $("minpct").value = set.min_change_pct; }
-  $("mailInfo").textContent = set.mail_configured ? `Alerts go to ${set.mail_to}` : "Email is not configured (.env)";
+  if (me.is_admin) {
+    if (!settingsDirty) { $("interval").value = set.check_interval_min; $("minpct").value = set.min_change_pct; }
+    $("mailInfo").textContent = set.mail_configured ? `Alerts go to ${set.mail_to}` : "Email is not configured (.env)";
+  }
   $("runs").innerHTML = state.runs.map((r) => `<tr><td>${esc(stamp(r.started_at))}</td><td>${esc(r.list_name || r.list_id)}</td>
     <td class="num">${r.items ?? ""}</td><td class="num">${r.changes ?? ""}</td>
     <td class="${r.status === "ok" ? "down" : "err"}">${esc(r.status)}</td></tr>`).join("") || `<tr><td colspan="5" class="meta">No checks yet</td></tr>`;
-  $("log").textContent = st.log.join("\n");
+  if (st.log) $("log").textContent = st.log.join("\n");
 }
 
 async function refresh() {
-  try { state = await api("/api/state"); render(); }
-  catch (e) { $("status").innerHTML = `<span class="err">Can't reach the tracker: ${esc(e.message)}</span>`; }
+  if (!me) return;
+  try { state = await api("/api/state"); render(); if (me.is_admin) renderAdmin(await api("/api/admin")); }
+  catch (e) { if (e.status !== 401) $("status").innerHTML = `<span class="err">Can't reach the tracker: ${esc(e.message)}</span>`; }
+}
+
+async function showApp() {
+  $("authView").hidden = true; $("app").hidden = false;
+  for (const el of document.querySelectorAll(".admin-only")) el.hidden = !me.is_admin;
+  $("who").textContent = me.display_name || me.email;
+  $("acctInfo").textContent = `Signed in as ${me.email}${me.is_admin ? " (admin)" : ""}`;
+  $("pwUser").value = me.email;
+  await refresh();
+}
+
+const ago = (iso) => iso ? when(iso) : "never";
+function renderAdmin(a) {
+  $("limitsInfo").textContent = `Up to ${a.limits.per_user} lists per person, ${a.limits.total} in total`;
+  $("userRows").innerHTML = a.users.map((u) => `<tr>
+    <td>${esc(u.email)}${u.is_admin ? ` <span class="chip">admin</span>` : ""}</td><td>${esc(u.display_name || "")}</td>
+    <td class="num">${u.lists}</td><td>${esc(ago(u.last_seen))}</td>
+    <td class="${u.disabled ? "err" : "meta"}">${u.disabled ? "disabled" : "active"}</td>
+    <td class="num">${u.id === me.id ? "" : `<button data-user="${u.id}" data-uact="${u.disabled ? "enable" : "disable"}">${u.disabled ? "Enable" : "Disable"}</button>
+      <button data-user="${u.id}" data-uact="delete">Delete</button>`}</td></tr>`).join("");
+  $("inviteRows").innerHTML = a.invites.map((i) => `<tr>
+    <td>${esc(i.email || "anyone with the link")}</td>
+    <td class="meta">${i.status === "used" ? "used by " + esc(i.used_by_email || "a deleted user") : i.status === "expired" ? "expired" : "open until " + esc(stamp(i.expires_at))}</td>
+    <td class="num">${i.status === "open" ? `<button data-invite="${i.id}">Revoke</button>` : ""}</td></tr>`).join("")
+    || `<tr><td class="meta">No invites yet</td></tr>`;
 }
 
 document.addEventListener("click", async (e) => {
@@ -292,9 +451,17 @@ document.addEventListener("click", async (e) => {
   if (th) { const id = th.dataset.list, k = th.dataset.sort; sortBy[id] = sortBy[id] === k ? "-" + k : k; renderLists(); return; }
   const tr = e.target.closest("tr.item");
   if (tr && !e.target.closest("a")) { const k = tr.dataset.key; open.has(k) ? open.delete(k) : open.add(k); renderLists(); return; }
+  const u = e.target.closest("button[data-uact]");
+  if (u) {
+    if (u.dataset.uact === "delete" && !confirm("Delete this account? Their lists are dropped unless someone else follows them.")) return;
+    try { await api(`/api/admin/users/${u.dataset.user}/${u.dataset.uact}`, {}); refresh(); } catch (err) { toast(err.message); }
+    return;
+  }
+  const inv = e.target.closest("button[data-invite]");
+  if (inv) { try { await api(`/api/admin/invites/${inv.dataset.invite}/revoke`, {}); refresh(); } catch (err) { toast(err.message); } return; }
   const b = e.target.closest("button[data-act]");
   if (b) {
-    if (b.dataset.act === "delete" && !confirm("Stop tracking this list and hide its items? Price history is kept.")) return;
+    if (b.dataset.act === "delete" && !confirm("Stop following this list?")) return;
     try { await api(`/api/lists/${b.dataset.id}/${b.dataset.act}`, {}); refresh(); } catch (err) { toast(err.message); }
   }
 });
@@ -312,7 +479,28 @@ $("saveSettings").onclick = async () => {
 };
 $("testEmail").onclick = async () => { try { const r = await api("/api/test-email", {}); toast("Test email sent to " + r.to); } catch (e) { toast(e.message); } };
 
-refresh();
+$("logout").onclick = async () => { try { await api("/api/logout", {}); } catch (e) { /* signed out anyway */ } signedOut(); };
+$("logoutAll").onclick = async () => {
+  if (!confirm("Sign out on every device, including this one?")) return;
+  try { await api("/api/logout", { everywhere: true }); } catch (e) { /* signed out anyway */ } signedOut();
+};
+$("pwForm").onsubmit = async (e) => {
+  e.preventDefault();
+  try {
+    const r = await api("/api/password", { current: $("pwCurrent").value, new: $("pwNew").value });
+    csrf = r.csrf; $("pwCurrent").value = $("pwNew").value = ""; toast("Password changed; other devices are signed out");
+  } catch (err) { toast(err.message); }
+};
+$("makeInvite").onclick = async () => {
+  try {
+    const r = await api("/api/admin/invites", { email: $("inviteEmail").value.trim() });
+    $("inviteOut").hidden = false; $("inviteLink").value = r.link; $("inviteLink").select(); $("inviteEmail").value = "";
+    refresh();
+  } catch (e) { toast(e.message); }
+};
+window.addEventListener("hashchange", boot);
+
+boot();
 setInterval(refresh, 20000);
 </script>
 </body>

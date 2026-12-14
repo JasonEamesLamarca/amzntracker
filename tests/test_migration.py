@@ -76,7 +76,7 @@ class MigrateLegacy(Base):
 
     def test_keeps_all_data_and_gives_lists_to_admin(self):
         tracker.init_db()
-        self.assertEqual(self.q("PRAGMA user_version"), [(1,)])
+        self.assertEqual(self.q("PRAGMA user_version"), [(tracker.SCHEMA_VERSION,)])
         self.assertEqual(counts(self.path), self.before)
         self.assertEqual(self.q("SELECT id, email, is_admin, password_hash FROM users"),
                          [(1, "owner@example.com", 1, None)])
@@ -89,15 +89,17 @@ class MigrateLegacy(Base):
 
     def test_saves_a_copy_first(self):
         tracker.init_db()
-        copies = glob.glob(self.path + ".pre-v1-*")
+        copies = glob.glob(self.path + ".pre-v*")
         self.assertEqual(len(copies), 1)
         self.assertEqual(counts(copies[0]), self.before)
-        self.assertEqual(sqlite3.connect(copies[0]).execute("PRAGMA user_version").fetchone()[0], 0)
+        c = sqlite3.connect(copies[0])
+        self.assertEqual(c.execute("PRAGMA user_version").fetchone()[0], 0)
+        c.close()
 
     def test_idempotent(self):
         tracker.init_db()
         tracker.init_db()
-        self.assertEqual(len(glob.glob(self.path + ".pre-v1-*")), 1)
+        self.assertEqual(len(glob.glob(self.path + ".pre-v*")), 1)
         self.assertEqual(self.q("SELECT COUNT(*) FROM users"), [(1,)])
         self.assertEqual(self.q("SELECT COUNT(*) FROM subscriptions"), [(2,)])
 
