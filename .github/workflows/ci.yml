@@ -54,7 +54,9 @@ jobs:
         run: |
           set -euo pipefail
           [ "$(docker exec amzntracker id -u)" = 10001 ]                  # not root
-          ! docker exec amzntracker touch /srv/app/x 2>/dev/null           # read-only filesystem
+          if docker exec amzntracker touch /srv/app/x 2>/dev/null; then    # read-only filesystem
+            echo "root filesystem is writable"; exit 1
+          fi
           docker exec amzntracker touch /data/x                            # database volume writable
           curl -sf http://127.0.0.1:8090/healthz | grep -q '"ok": true'
           [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8090/api/state)" = 401 ]
