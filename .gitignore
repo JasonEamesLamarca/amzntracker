@@ -1,0 +1,26 @@
+# Secrets / local state
+.env
+.env.*
+!.env.example
+data/
+*.db
+*.db-*
+*.sqlite*
+
+# Private documents
+*.docx
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.ruff_cache/
+.pytest_cache/
+
+# Editors / tools
+.idea/
+.vscode/
+.DS_Store
+.claude/
+.openclaude/

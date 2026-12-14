@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GITLEAKS_VERSION: "8.30.1"
+
+jobs:
+  tests:
+    name: Tests (Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        python: ["3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Compile
+        run: python -m compileall -q app tests
+      - name: Unit tests
+        run: python -m unittest discover -s tests -t . -v
+
+  secrets:
+    name: Secret scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0  # gitleaks scans the full history
+      - name: gitleaks (CLI, checksum-verified; no license needed)
+        env:
+          BASE_URL: https://github.com/gitleaks/gitleaks/releases/download/v${{ env.GITLEAKS_VERSION }}
+          ARCHIVE: gitleaks_${{ env.GITLEAKS_VERSION }}_linux_x64.tar.gz
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/gitleaks"
+          mkdir -p "$work"
+          curl -sSfL -o "$work/$ARCHIVE" "$BASE_URL/$ARCHIVE"
+          curl -sSfL -o "$work/checksums.txt" "$BASE_URL/gitleaks_${GITLEAKS_VERSION}_checksums.txt"
+          (cd "$work" && grep " $ARCHIVE\$" checksums.txt | sha256sum -c -)
+          tar -xzf "$work/$ARCHIVE" -C "$work" gitleaks
+          "$work/gitleaks" detect --source . --redact --verbose --exit-code 1

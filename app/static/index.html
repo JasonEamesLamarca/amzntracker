@@ -1,0 +1,319 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Amazon Tracker</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%23e47911'/><path d='M7 21l6-6 4 4 8-9' stroke='white' stroke-width='3' fill='none' stroke-linecap='round' stroke-linejoin='round'/></svg>">
+<style>
+:root {
+  --bg: #f6f7f9; --card: #ffffff; --text: #1f2328; --muted: #656d76; --line: #e4e7eb;
+  --accent: #e47911; --down: #1a7f37; --up: #cf222e; --warn: #9a6700; --link: #0969da;
+  --chip: #eef1f4;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #0f1216; --card: #171b21; --text: #e6e8eb; --muted: #8b949e; --line: #2a3038;
+    --accent: #f0a04b; --down: #3fb950; --up: #f85149; --warn: #d29922; --link: #58a6ff; --chip: #222831; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text);
+  font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+a { color: var(--link); text-decoration: none; }
+a:hover { text-decoration: underline; }
+.wrap { max-width: 1180px; margin: 0 auto; padding: 20px 16px 60px; }
+header { display: flex; flex-wrap: wrap; gap: 12px 20px; align-items: center; margin-bottom: 18px; }
+h1 { font-size: 20px; margin: 0; display: flex; align-items: center; gap: 10px; }
+h1 .logo { width: 28px; height: 28px; }
+.status { color: var(--muted); display: flex; flex-wrap: wrap; gap: 6px 16px; flex: 1; }
+.status b { color: var(--text); font-weight: 600; }
+button { font: inherit; border: 1px solid var(--line); background: var(--card); color: var(--text);
+  padding: 6px 12px; border-radius: 7px; cursor: pointer; }
+button:hover:not(:disabled) { border-color: var(--muted); }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+button:disabled { opacity: .55; cursor: default; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; margin-bottom: 18px; }
+.card > .head { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: baseline;
+  padding: 12px 16px; border-bottom: 1px solid var(--line); }
+.card > .head h2 { font-size: 16px; margin: 0; }
+.meta { color: var(--muted); font-size: 13px; }
+.err { color: var(--up); font-size: 13px; }
+table { width: 100%; border-collapse: collapse; }
+th, td { padding: 8px 10px; text-align: left; vertical-align: middle; }
+th { font-size: 12px; font-weight: 600; color: var(--muted); border-bottom: 1px solid var(--line);
+  cursor: pointer; user-select: none; white-space: nowrap; }
+tbody tr.item { border-top: 1px solid var(--line); cursor: pointer; }
+tbody tr.item:first-child { border-top: 0; }
+tbody tr.item:hover { background: var(--chip); }
+td.num, th.num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+td.prod { display: flex; gap: 10px; align-items: center; min-width: 0; }
+td.prod img { width: 40px; height: 40px; object-fit: contain; background: #fff; border-radius: 5px; flex: none; }
+td.prod span { overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.price { font-weight: 600; }
+.down { color: var(--down); } .up { color: var(--up); } .warn { color: var(--warn); }
+.chip { display: inline-block; padding: 1px 7px; border-radius: 10px; background: var(--chip);
+  font-size: 12px; color: var(--muted); white-space: nowrap; }
+.spark { display: block; }
+tr.detail td { padding: 4px 16px 16px; background: var(--chip); }
+.detail-grid { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; }
+.detail-grid svg { flex: 1 1 420px; max-width: 100%; }
+.detail-grid .facts { flex: 0 1 240px; font-size: 13px; }
+.facts div { display: flex; justify-content: space-between; gap: 12px; padding: 2px 0; }
+.facts span:first-child { color: var(--muted); }
+.keepa { margin-top: 14px; }
+.keepa img { display: block; max-width: 100%; height: auto; margin-top: 4px; border-radius: 6px; background: #fff; }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+.pad { padding: 14px 16px; }
+.row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
+input { font: inherit; padding: 6px 9px; border: 1px solid var(--line); border-radius: 7px;
+  background: var(--bg); color: var(--text); }
+input[type=url] { flex: 1; min-width: 200px; }
+input[type=number] { width: 90px; }
+.filter { display: flex; gap: 10px; align-items: center; margin-bottom: 14px; }
+.filter input { flex: 1; max-width: 420px; background: var(--card); }
+label { color: var(--muted); }
+.lists-table td { border-top: 1px solid var(--line); }
+.log { font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap;
+  color: var(--muted); max-height: 220px; overflow: auto; padding: 10px 16px; margin: 0; }
+.toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: var(--text);
+  color: var(--bg); padding: 8px 14px; border-radius: 8px; opacity: 0; transition: opacity .2s; pointer-events: none; }
+.toast.show { opacity: .95; }
+.empty { padding: 30px 16px; color: var(--muted); text-align: center; }
+@media (max-width: 760px) {
+  .grid2 { grid-template-columns: 1fr; }
+  .hide-sm { display: none; }
+  td.prod img { width: 32px; height: 32px; }
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1><svg class="logo" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#e47911"/><path d="M7 21l6-6 4 4 8-9" stroke="#fff" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>Amazon Tracker</h1>
+    <div class="status" id="status">Loading…</div>
+    <button class="primary" id="checkNow">Check now</button>
+  </header>
+
+  <div class="filter"><input type="search" id="filter" placeholder="Filter products (name or ASIN)…" autocomplete="off"><span class="meta" id="filterInfo"></span></div>
+  <div id="lists"></div>
+
+  <div class="grid2">
+    <div class="card">
+      <div class="head"><h2>Settings</h2></div>
+      <div class="pad">
+        <div class="row"><input type="url" id="newList" placeholder="Shared wishlist URL (amazon.es/hz/wishlist/ls/…)"><button id="addList">Add list</button></div>
+        <table class="lists-table"><tbody id="listRows"></tbody></table>
+        <div class="row" style="margin-top:14px">
+          <label for="interval">Check every</label><input type="number" id="interval" min="15" max="1440"> <label>minutes</label>
+        </div>
+        <div class="row">
+          <label for="minpct">Ignore changes under</label><input type="number" id="minpct" min="0" max="100" step="0.5"> <label>%</label>
+          <button id="saveSettings">Save</button>
+        </div>
+        <div class="row"><span class="meta" id="mailInfo"></span><button id="testEmail">Send test email</button></div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="head"><h2>Recent checks</h2></div>
+      <div style="max-height:330px;overflow:auto"><table><thead><tr><th>Time</th><th>List</th><th class="num">Items</th><th class="num">Changes</th><th>Status</th></tr></thead><tbody id="runs"></tbody></table></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="head"><h2>Service log</h2></div>
+    <pre class="log" id="log"></pre>
+  </div>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const eurFmt = new Intl.NumberFormat("es-ES", { style: "currency", currency: "EUR" });
+const eur = (v) => v == null ? "—" : eurFmt.format(v);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const when = (iso) => {
+  if (!iso) return "never";
+  const d = new Date(iso), now = new Date();
+  const mins = Math.round((now - d) / 60000);
+  if (mins < 1) return "just now";
+  if (mins < 60) return mins + " min ago";
+  if (mins < 60 * 24) return Math.round(mins / 60) + " h ago";
+  return d.toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+};
+const hm = (iso) => iso ? new Date(iso).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }) : "—";
+const stamp = (iso) => new Date(iso).toLocaleString("en-GB", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
+
+let state = null, open = new Set(), sortBy = {}, settingsDirty = false, filterText = "";
+// Case- and accent-insensitive, every word must match (title or ASIN).
+const fold = (s) => String(s ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+const matches = (it) => { const hay = fold(it.title + " " + it.asin); return fold(filterText).split(/\s+/).filter(Boolean).every((w) => hay.includes(w)); };
+
+// Keepa price history (no account needed). Page URLs use Keepa's numeric marketplace code.
+const KEEPA = { "amazon.com": [1, "com"], "amazon.co.uk": [2, "co.uk"], "amazon.de": [3, "de"], "amazon.fr": [4, "fr"],
+  "amazon.it": [8, "it"], "amazon.es": [9, "es"] };
+const keepaPage = (site, asin) => `https://keepa.com/#!product/${(KEEPA[site] || KEEPA["amazon.es"])[0]}-${asin}`;
+const keepaChart = (site, asin) => `https://graph.keepa.com/pricehistory.png?asin=${asin}&domain=${(KEEPA[site] || KEEPA["amazon.es"])[1]}&amazon=1&new=1&used=0&range=365&width=640&height=240`;
+
+function toast(msg) { const t = $("toast"); t.textContent = msg; t.classList.add("show"); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), 3000); }
+
+async function api(path, body) {
+  const r = await fetch(path, body === undefined ? {} : {
+    method: "POST", headers: { "Content-Type": "application/json", "X-Requested-With": "fetch" }, body: JSON.stringify(body) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+}
+
+// Price history as a step line (prices hold until the next change).
+function chart(hist, w, h, big) {
+  const pts = hist.filter((p) => p[1] != null);
+  if (pts.length < 1) return `<svg width="${w}" height="${h}"></svg>`;
+  const t0 = new Date(hist[0][0]).getTime(), t1 = Math.max(new Date(hist[hist.length - 1][0]).getTime(), t0 + 1);
+  const vals = pts.map((p) => p[1]);
+  let lo = Math.min(...vals), hi = Math.max(...vals);
+  if (hi === lo) { hi += 1; lo -= 1; }
+  const padL = big ? 70 : 2, padR = big ? 10 : 2, padT = big ? 10 : 3, padB = big ? 22 : 3;
+  const x = (t) => padL + (new Date(t).getTime() - t0) / (t1 - t0) * (w - padL - padR);
+  const y = (v) => padT + (hi - v) / (hi - lo) * (h - padT - padB);
+  let d = "", prev = null;
+  for (const [t, v] of hist) {
+    if (v == null) { prev = null; continue; }
+    d += prev == null ? `M${x(t).toFixed(1)},${y(v).toFixed(1)}` : `H${x(t).toFixed(1)}V${y(v).toFixed(1)}`;
+    prev = v;
+  }
+  const last = hist[hist.length - 1];
+  if (prev != null) d += `H${(w - padR).toFixed(1)}`;
+  const color = vals.length > 1 ? (vals[vals.length - 1] < vals[0] ? "var(--down)" : vals[vals.length - 1] > vals[0] ? "var(--up)" : "var(--muted)") : "var(--muted)";
+  let extra = "";
+  if (big) {
+    extra += `<line x1="${padL}" x2="${w - padR}" y1="${y(hi)}" y2="${y(hi)}" stroke="var(--line)"/>`;
+    extra += `<line x1="${padL}" x2="${w - padR}" y1="${y(lo)}" y2="${y(lo)}" stroke="var(--line)"/>`;
+    extra += `<text x="${padL - 6}" y="${y(hi) + 4}" text-anchor="end" font-size="11" fill="var(--muted)">${esc(eur(hi))}</text>`;
+    extra += `<text x="${padL - 6}" y="${y(lo) + 4}" text-anchor="end" font-size="11" fill="var(--muted)">${esc(eur(lo))}</text>`;
+    extra += `<text x="${padL}" y="${h - 4}" font-size="11" fill="var(--muted)">${esc(stamp(hist[0][0]))}</text>`;
+    extra += `<text x="${w - padR}" y="${h - 4}" text-anchor="end" font-size="11" fill="var(--muted)">${esc(stamp(last[0]))}</text>`;
+    for (const [t, v] of hist) if (v != null) extra += `<circle cx="${x(t)}" cy="${y(v)}" r="2.5" fill="${color}"><title>${esc(stamp(t))}: ${esc(eur(v))}</title></circle>`;
+  }
+  return `<svg class="spark" viewBox="0 0 ${w} ${h}" width="${big ? "100%" : w}" height="${h}" preserveAspectRatio="none">${extra}<path d="${d}" fill="none" stroke="${color}" stroke-width="${big ? 2 : 1.5}" vector-effect="non-scaling-stroke"/></svg>`;
+}
+
+function change(it) {
+  if (!it.available) return `<span class="warn">unavailable</span>`;
+  if (it.prev_price == null) return `<span class="meta">—</span>`;
+  const diff = it.last_price - it.prev_price, pct = diff / it.prev_price * 100;
+  const cls = diff < 0 ? "down" : "up";
+  return `<span class="${cls}">${diff < 0 ? "▼" : "▲"} ${eur(Math.abs(diff))} <span class="hide-sm">(${pct > 0 ? "+" : ""}${pct.toFixed(1)}%)</span></span>`;
+}
+
+const SORTS = {
+  title: (a, b) => a.title.localeCompare(b.title),
+  price: (a, b) => (a.last_price ?? 1e12) - (b.last_price ?? 1e12),
+  change: (a, b) => ((a.prev_price ? (a.last_price - a.prev_price) / a.prev_price : 0) - (b.prev_price ? (b.last_price - b.prev_price) / b.prev_price : 0)),
+  low: (a, b) => (a.last_price - a.low) - (b.last_price - b.low),
+};
+
+function renderLists() {
+  const box = $("lists");
+  if (!state.lists.length) { box.innerHTML = `<div class="card"><div class="empty">No lists yet. Add a shared wishlist URL in Settings below.</div></div>`; return; }
+  let shown = 0, total = 0;
+  box.innerHTML = state.lists.map((l) => {
+    const all = state.items.filter((i) => i.list_id === l.list_id);
+    const items = all.filter(matches);
+    shown += items.length; total += all.length;
+    const s = sortBy[l.list_id] || "title";
+    items.sort(SORTS[s.replace("-", "")]);
+    if (s.startsWith("-")) items.reverse();
+    const url = `https://www.${l.site || "amazon.es"}/hz/wishlist/ls/${l.list_id}`;
+    const rows = items.map((it) => {
+      const key = l.list_id + "/" + it.asin;
+      const atLow = it.available && it.last_price != null && it.low != null && it.last_price <= it.low && it.checks > 1 && it.high > it.low;
+      let html = `<tr class="item" data-key="${esc(key)}">
+        <td class="prod">${it.image ? `<img src="${esc(it.image)}" alt="" loading="lazy">` : ""}<span>${esc(it.title)}</span></td>
+        <td class="num"><span class="price">${eur(it.available ? it.last_price : null)}</span>${atLow ? ` <span class="chip down">lowest</span>` : ""}</td>
+        <td class="num">${change(it)}</td>
+        <td class="num hide-sm">${eur(it.low)}</td>
+        <td class="num hide-sm">${eur(it.high)}</td>
+        <td class="hide-sm">${chart(it.history, 110, 28, false)}</td></tr>`;
+      if (open.has(key)) {
+        html += `<tr class="detail"><td colspan="6"><div class="detail-grid">${chart(it.history, 640, 170, true)}
+          <div class="facts">
+            <div><span>Current</span><b>${eur(it.available ? it.last_price : null)}</b></div>
+            <div><span>Previous</span><span>${eur(it.prev_price)}</span></div>
+            <div><span>Lowest seen</span><span class="down">${eur(it.low)}</span></div>
+            <div><span>Highest seen</span><span class="up">${eur(it.high)}</span></div>
+            <div><span>Tracked since</span><span>${esc(stamp(it.first_seen))}</span></div>
+            <div><span>Checks</span><span>${it.checks}</span></div>
+            <div><span>ASIN</span><span>${esc(it.asin)}</span></div>
+            <div style="margin-top:6px"><a href="https://www.${esc(l.site || "amazon.es")}/dp/${esc(it.asin)}" target="_blank" rel="noopener">Open on Amazon ↗</a></div>
+            <div><a href="${esc(keepaPage(l.site, it.asin))}" target="_blank" rel="noopener">Price history on Keepa ↗</a></div>
+          </div></div>
+          <div class="keepa"><div class="meta">Keepa, last 12 months: <span style="color:#f39c12">Amazon</span> and <span style="color:#8888dd">cheapest new offer</span> (any seller)</div>
+            <a href="${esc(keepaPage(l.site, it.asin))}" target="_blank" rel="noopener"><img src="${esc(keepaChart(l.site, it.asin))}" alt="Keepa price history" loading="lazy" width="640" height="240"></a></div></td></tr>`;
+      }
+      return html;
+    }).join("");
+    const th = (k, label, cls = "") => `<th class="${cls}" data-list="${esc(l.list_id)}" data-sort="${k}">${label}${s.replace("-", "") === k ? (s.startsWith("-") ? " ↓" : " ↑") : ""}</th>`;
+    return `<div class="card">
+      <div class="head"><h2><a href="${esc(url)}" target="_blank" rel="noopener">${esc(l.name || l.list_id)}</a></h2>
+        <span class="meta">${filterText.trim() ? `${items.length} of ` : ""}${l.item_count} items · checked ${esc(when(l.last_ok))}${l.enabled ? "" : " · paused"}</span>
+        ${l.last_error ? `<span class="err">Last check failed: ${esc(l.last_error)}</span>` : ""}</div>
+      ${items.length ? `<table><thead><tr>${th("title", "Product")}${th("price", "Price", "num")}${th("change", "Last change", "num")}${th("low", "Low", "num hide-sm")}<th class="num hide-sm">High</th><th class="hide-sm">History</th></tr></thead><tbody>${rows}</tbody></table>`
+        : `<div class="empty">${all.length ? "No products match the filter." : l.last_ok ? "This list is empty." : "Waiting for the first check…"}</div>`}
+    </div>`;
+  }).join("");
+  $("filterInfo").textContent = filterText.trim() ? `${shown} of ${total} products` : "";
+}
+
+function render() {
+  const st = state.status, set = state.settings;
+  const lastOk = state.lists.map((l) => l.last_ok).filter(Boolean).sort().pop();
+  $("status").innerHTML = st.running ? `<span><b>Checking now…</b></span>`
+    : `<span>Last check <b>${esc(when(lastOk))}</b></span><span>Next <b>${esc(hm(st.next_run))}</b></span><span>Every <b>${set.check_interval_min} min</b></span>`;
+  $("checkNow").disabled = st.running;
+  renderLists();
+  $("listRows").innerHTML = state.lists.map((l) => `<tr>
+    <td>${esc(l.name || l.list_id)} <span class="meta">${esc(l.list_id)}</span></td>
+    <td class="num"><button data-act="toggle" data-id="${esc(l.list_id)}">${l.enabled ? "Pause" : "Resume"}</button>
+    <button data-act="delete" data-id="${esc(l.list_id)}">Remove</button></td></tr>`).join("");
+  if (!settingsDirty) { $("interval").value = set.check_interval_min; $("minpct").value = set.min_change_pct; }
+  $("mailInfo").textContent = set.mail_configured ? `Alerts go to ${set.mail_to}` : "Email is not configured (.env)";
+  $("runs").innerHTML = state.runs.map((r) => `<tr><td>${esc(stamp(r.started_at))}</td><td>${esc(r.list_name || r.list_id)}</td>
+    <td class="num">${r.items ?? ""}</td><td class="num">${r.changes ?? ""}</td>
+    <td class="${r.status === "ok" ? "down" : "err"}">${esc(r.status)}</td></tr>`).join("") || `<tr><td colspan="5" class="meta">No checks yet</td></tr>`;
+  $("log").textContent = st.log.join("\n");
+}
+
+async function refresh() {
+  try { state = await api("/api/state"); render(); }
+  catch (e) { $("status").innerHTML = `<span class="err">Can't reach the tracker: ${esc(e.message)}</span>`; }
+}
+
+document.addEventListener("click", async (e) => {
+  const th = e.target.closest("th[data-sort]");
+  if (th) { const id = th.dataset.list, k = th.dataset.sort; sortBy[id] = sortBy[id] === k ? "-" + k : k; renderLists(); return; }
+  const tr = e.target.closest("tr.item");
+  if (tr && !e.target.closest("a")) { const k = tr.dataset.key; open.has(k) ? open.delete(k) : open.add(k); renderLists(); return; }
+  const b = e.target.closest("button[data-act]");
+  if (b) {
+    if (b.dataset.act === "delete" && !confirm("Stop tracking this list and hide its items? Price history is kept.")) return;
+    try { await api(`/api/lists/${b.dataset.id}/${b.dataset.act}`, {}); refresh(); } catch (err) { toast(err.message); }
+  }
+});
+$("checkNow").onclick = async () => { try { await api("/api/check", {}); toast("Check started"); setTimeout(refresh, 1500); } catch (e) { toast(e.message); } };
+$("addList").onclick = async () => {
+  try { await api("/api/lists", { url: $("newList").value }); $("newList").value = ""; toast("List added, checking it now"); setTimeout(refresh, 1500); }
+  catch (e) { toast(e.message); }
+};
+$("filter").oninput = () => { filterText = $("filter").value; if (state) renderLists(); };
+$("filter").onkeydown = (e) => { if (e.key === "Escape") { $("filter").value = ""; $("filter").oninput(); } };
+$("interval").oninput = $("minpct").oninput = () => { settingsDirty = true; };
+$("saveSettings").onclick = async () => {
+  try { await api("/api/settings", { check_interval_min: +$("interval").value, min_change_pct: +$("minpct").value }); settingsDirty = false; toast("Saved"); refresh(); }
+  catch (e) { toast(e.message); }
+};
+$("testEmail").onclick = async () => { try { const r = await api("/api/test-email", {}); toast("Test email sent to " + r.to); } catch (e) { toast(e.message); } };
+
+refresh();
+setInterval(refresh, 20000);
+</script>
+</body>
+</html>
