@@ -1,0 +1,44 @@
+name: Bug report
+description: Something doesn't work as described in the README.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. **This issue is public.** Don't paste `.env` files, passwords, setup codes,
+        invite or reset links, real wishlist IDs or URLs, or anyone's email address. Replace them with
+        made-up values such as `you@example.com`. Security problems: use the private advisory link instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+  - type: input
+    id: version
+    attributes:
+      label: Commit or date of your copy of main
+      placeholder: e.g. 4f69a37
+  - type: dropdown
+    id: run
+    attributes:
+      label: How do you run it?
+      options:
+        - Docker Compose
+        - Python directly
+        - Other
+  - type: input
+    id: site
+    attributes:
+      label: Amazon site of the affected list
+      placeholder: e.g. amazon.de
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant log lines (redacted)
+      description: From `docker logs amzntracker`. Remove the SETUP CODE line, email addresses and list IDs.
+      render: text
