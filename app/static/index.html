@@ -121,7 +121,6 @@ tr.item.muted td { opacity: .5; }
         <h3 class="meta" style="margin:16px 0 8px">Service settings (all users)</h3>
         <div class="row">
           <label for="interval">Check every</label><input type="number" id="interval" min="15" max="1440"> <label>minutes</label>
-        </div>
           <button id="saveSettings">Save</button>
         </div>
         <div class="row"><span class="meta" id="mailInfo"></span><button id="testEmail">Send test email</button></div>
@@ -258,8 +257,13 @@ function showAuth(v, arg) {
   const f = $("authBox").querySelector("input:not([readonly])"); if (f) f.focus();
 }
 function signedOut() {
-  me = null; csrf = ""; state = null; open.clear();
+  me = null; csrf = ""; state = null; open.clear(); settingsDirty = prefsDirty = false; filterText = "";
   $("inviteOut").hidden = true; $("inviteLink").value = ""; $("lists").innerHTML = "";
+  // Don't leave the last person's data in the page for whoever uses this screen next.
+  for (const id of ["listRows", "runs", "userRows", "inviteRows", "status"]) $(id).innerHTML = "";
+  for (const id of ["log", "who", "acctInfo", "mailInfo", "limitsInfo"]) $(id).textContent = "";
+  for (const id of ["prefName", "prefPct", "interval", "pwCurrent", "pwNew", "inviteEmail", "filter"]) $(id).value = "";
+  $("prefAlerts").checked = false;
   boot();
 }
 async function signedIn(r) { me = r.user; csrf = r.csrf; pending = null; await showApp(); }
