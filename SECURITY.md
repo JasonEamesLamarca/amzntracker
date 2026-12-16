@@ -14,7 +14,7 @@ Use made-up values (`example.com`) when you need to show data.
 
 ## Supported versions
 
-There are no tagged releases yet: only the latest commit on `main` is supported.
+Only the latest release (currently 1.0) and the latest commit on `main` get security fixes.
 
 ## Scope
 

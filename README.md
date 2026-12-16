@@ -48,7 +48,7 @@ Amazon login. It runs in a hardened Docker container behind your own reverse pro
 - [Privacy: what leaves your server](#privacy-what-leaves-your-server)
 - [Troubleshooting](#troubleshooting)
 - [Limits](#limits)
-- [Security](#security) · [Contributing](#contributing) · [Licence](#licence)
+- [Releases](#releases) · [Security](#security) · [Contributing](#contributing) · [Licence](#licence)
 
 ## Features
 
@@ -222,7 +222,11 @@ more before counting the check as failed.
   the check fails, the dashboard shows what Amazon sent, and after 3 failed checks in a row an email says so.
 - Reading pages automatically may conflict with Amazon's Conditions of Use. Keep check intervals reasonable and
   use this for personal, low-volume tracking.
-- The project has no tagged releases yet; `main` is the current version.
+
+## Releases
+
+See the [changelog](CHANGELOG.md) and the [GitHub releases](https://github.com/JasonEamesLamarca/amzntracker/releases).
+The running version is printed at startup: `docker logs amzntracker 2>&1 | grep "amznTracker 1"`.
 
 ## Security
 

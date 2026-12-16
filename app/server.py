@@ -20,7 +20,7 @@ from datetime import datetime, timedelta
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import auth, tracker
+from . import __version__, auth, tracker
 
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 LOG_LINES = []
@@ -519,7 +519,7 @@ def main():
     port = int(os.environ.get("PORT", "8090"))
     host = os.environ.get("BIND", "0.0.0.0")
     threading.Thread(target=SCHED.loop, daemon=True).start()
-    log("amznTracker on %s:%d, database %s" % (host, port, tracker.db_path()))
+    log("amznTracker %s on %s:%d, database %s" % (__version__, host, port, tracker.db_path()))
     Server((host, port), Handler).serve_forever()
 
 
