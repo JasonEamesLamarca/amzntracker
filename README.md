@@ -60,6 +60,7 @@ Amazon login. It runs in a hardened Docker container behind your own reverse pro
   followed by several people is fetched only once.
 - **History per product**: price history belongs to the product (per Amazon site), not to a list. It is kept
   when no list has the product any more and comes back when any list adds it again.
+- **Prices in each site's currency** (€, $, £, kr, zł) on the dashboard and in emails.
 - **Keepa link and 12-month Keepa chart** per item, including other sellers' offers.
 - **Problem emails**: when a list fails 3 checks in a row, its followers and the admin are told, and told again
   when it recovers.
@@ -214,10 +215,8 @@ more before counting the check as failed.
 
 - Only the default offer price shown on the list is tracked (the Keepa chart shows cheaper sellers).
   There is no history from before tracking started.
-- Prices are shown and emailed in **euros (€)** whatever the Amazon site, so the currency is wrong for
-  `.com`, `.co.uk`, `.se` and `.pl` lists (the numbers themselves are the site's own prices).
-- The Keepa link and chart know the codes of `.com`, `.co.uk`, `.de`, `.fr`, `.it` and `.es` only; for other
-  sites they point to the `amazon.es` product.
+- The Keepa link and chart are available for `.com`, `.co.uk`, `.de`, `.fr`, `.it` and `.es` only; lists on other
+  sites have no Keepa link.
 - Amazon sometimes refuses automated requests with a robot-check page (often as HTTP 503), more on
   some days than others, whatever the check interval. A refused page is retried once; if it fails again
   the check fails, the dashboard shows what Amazon sent, and after 3 failed checks in a row an email says so.
