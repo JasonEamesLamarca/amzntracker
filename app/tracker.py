@@ -17,7 +17,7 @@ import time
 from datetime import datetime
 from email.message import EmailMessage
 
-from .wishlist import BlockedError, parse_list_ref, read_list
+from .wishlist import SITES, BlockedError, parse_list_ref, read_list
 
 FAIL_ALERT_AFTER = 3  # failed checks in a row before an email about it
 APP_NAME = "amznTracker"
@@ -548,12 +548,29 @@ KEEPA_CODES = {"amazon.com": 1, "amazon.co.uk": 2, "amazon.de": 3, "amazon.fr": 
 
 
 def keepa_url(site, asin):
-    """Keepa price history page for a product (no account needed)."""
-    return "https://keepa.com/#!product/%d-%s" % (KEEPA_CODES.get(site, 9), asin)
+    """Keepa price history page for a product (no account needed); None for a site without a known code."""
+    code = KEEPA_CODES.get(site)
+    return None if code is None else "https://keepa.com/#!product/%d-%s" % (code, asin)
+
+
+# Currency of each Amazon site: (prefix, suffix, thousands separator, decimal separator).
+_EURO = ("", " €", ".", ",")
+CURRENCIES = {"amazon.es": _EURO, "amazon.de": _EURO, "amazon.fr": _EURO, "amazon.it": _EURO, "amazon.nl": _EURO,
+              "amazon.com.be": _EURO, "amazon.com": ("$", "", ",", "."), "amazon.co.uk": ("£", "", ",", "."),
+              "amazon.se": ("", " kr", " ", ","), "amazon.pl": ("", " zł", " ", ",")}
+
+
+def money(v, site="amazon.es"):
+    """A price in the currency of the Amazon site it was read from."""
+    if v is None:
+        return "—"
+    pre, suf, thousands, dec = CURRENCIES.get(site, _EURO)
+    num = "{:,.2f}".format(abs(v)).replace(",", "X").replace(".", dec).replace("X", thousands)
+    return "%s%s%s%s" % ("-" if v < 0 else "", pre, num, suf)
 
 
 def eur(v):
-    return "—" if v is None else "{:,.2f} €".format(v).replace(",", "X").replace(".", ",").replace("X", ".")
+    return money(v, "amazon.es")
 
 
 def build_email(all_changes, problems=(), recovered=()):
@@ -588,19 +605,20 @@ def build_email(all_changes, problems=(), recovered=()):
             delta = ""
             if old is not None and it["price"] is not None and old != it["price"]:
                 diff = it["price"] - old
-                delta = "%s%s (%+.1f%%)" % ("+" if diff > 0 else "", eur(diff), diff / old * 100)
-            old_txt = eur(old) if old is not None and kind in ("down", "up", "unavailable", "back") else ""
+                delta = "%s%s (%+.1f%%)" % ("+" if diff > 0 else "", money(diff, site), diff / old * 100)
+            old_txt = money(old, site) if old is not None and kind in ("down", "up", "unavailable", "back") else ""
             kurl = keepa_url(site, it["asin"])
-            text.append("%s: %s\n  %s -> %s %s\n  %s\n  History: %s" % (
-                LABELS[kind], title, old_txt, eur(it["price"]), delta, url, kurl))
+            text.append("%s: %s\n  %s -> %s %s\n  %s%s" % (
+                LABELS[kind], title, old_txt, money(it["price"], site), delta, url,
+                "\n  History: %s" % kurl if kurl else ""))
+            klink = ' <a href="%s" style="color:#6e7781;font-size:12px">Keepa</a>' % kurl if kurl else ""
             rows.append(
                 '<tr><td style="padding:4px 8px 4px 0;color:{c};font-weight:bold;white-space:nowrap">{l}</td>'
-                '<td style="padding:4px 8px"><a href="{u}">{t}</a> '
-                '<a href="{k}" style="color:#6e7781;font-size:12px">Keepa</a></td>'
+                '<td style="padding:4px 8px"><a href="{u}">{t}</a>{k}</td>'
                 '<td style="padding:4px 8px;white-space:nowrap;color:#6e7781"><s>{o}</s></td>'
                 '<td style="padding:4px 0 4px 8px;white-space:nowrap"><b>{p}</b> {d}</td></tr>'.format(
-                    c=COLORS[kind], l=LABELS[kind], u=url, k=kurl, t=html.escape(title[:90]),
-                    o=old_txt, p=eur(it["price"]), d=html.escape(delta)))
+                    c=COLORS[kind], l=LABELS[kind], u=url, k=klink, t=html.escape(title[:90]),
+                    o=html.escape(old_txt), p=html.escape(money(it["price"], site)), d=html.escape(delta)))
     dash = cfg("BASE_URL") or cfg("DASHBOARD_URL")
     footer = 'Checked %s%s' % (datetime.now().strftime("%Y-%m-%d %H:%M"),
                                ' · <a href="%s">Dashboard</a>' % html.escape(dash) if dash else "")

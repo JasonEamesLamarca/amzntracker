@@ -90,9 +90,33 @@ class Email(unittest.TestCase):
         self.assertEqual(tracker.eur(1234.5), "1.234,50 €")
         self.assertEqual(tracker.eur(None), "—")
 
+    def test_money_uses_each_sites_currency(self):
+        self.assertEqual(tracker.money(1234.5, "amazon.es"), "1.234,50 €")
+        self.assertEqual(tracker.money(1234.5, "amazon.de"), "1.234,50 €")
+        self.assertEqual(tracker.money(1234.5, "amazon.com"), "$1,234.50")
+        self.assertEqual(tracker.money(1234.5, "amazon.co.uk"), "£1,234.50")
+        self.assertEqual(tracker.money(1234.5, "amazon.se"), "1 234,50 kr")
+        self.assertEqual(tracker.money(1234.5, "amazon.pl"), "1 234,50 zł")
+        self.assertEqual(tracker.money(-2.5, "amazon.com"), "-$2.50")
+        self.assertEqual(tracker.money(None, "amazon.com"), "—")
+        for site in tracker.SITES:  # every supported site has a currency
+            self.assertIn(site, tracker.CURRENCIES)
+
     def test_keepa_url(self):
         self.assertEqual(tracker.keepa_url("amazon.de", "B000000001"), "https://keepa.com/#!product/3-B000000001")
-        self.assertEqual(tracker.keepa_url("amazon.nl", "B000000001"), "https://keepa.com/#!product/9-B000000001")
+        # No Keepa code known for this site: no link, rather than a link to another site's product.
+        self.assertIsNone(tracker.keepa_url("amazon.nl", "B000000001"))
+
+    def test_email_prices_in_the_lists_currency(self):
+        changes = [("US list", "amazon.com", [("down", it("A", 8.0, "Thing"), 10.0)]),
+                   ("NL list", "amazon.nl", [("up", it("B", 12.0, "Other"), 10.0)])]
+        _, text, body = tracker.build_email(changes)
+        self.assertIn("$10.00 -> $8.00 -$2.00 (-20.0%)", text)
+        self.assertIn("10,00 € -> 12,00 € +2,00 € (+20.0%)", text)
+        self.assertIn("<b>$8.00</b>", body)
+        self.assertIn("keepa.com/#!product/1-", body)        # .com has a Keepa code
+        self.assertEqual(body.count("keepa.com"), 1)          # .nl gets no Keepa link
+        self.assertEqual(text.count("History: "), 1)
 
     def test_single_change_subject_and_escaping(self):
         changes = [("Gifts <b>", "amazon.es", [("down", it("A", 8.0, "Cheap <script>"), 10.0)])]
