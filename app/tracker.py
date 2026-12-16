@@ -435,6 +435,8 @@ def check_all(dry_run=False, log=print, only=None):
             if not data["items"] and had:
                 # Guard against a page change wiping the list: don't mark everything removed.
                 err = "No items found on the page (is the list still shared?)"
+                if data.get("page_kind"):
+                    err += " [got: %s]" % data["page_kind"]
         except BlockedError:
             err = "Blocked by Amazon (CAPTCHA)"
         except Exception as e:  # network errors etc.

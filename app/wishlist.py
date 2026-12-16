@@ -4,6 +4,7 @@ import html
 import random
 import re
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -24,6 +25,39 @@ def check_site(site):
 
 class BlockedError(Exception):
     """Amazon answered with a CAPTCHA / robot check instead of the list."""
+
+
+class FetchError(Exception):
+    """Amazon kept refusing the page (HTTP 503/429), also after a retry."""
+
+
+# Amazon answers 503 (sometimes 429) when it thinks a client looks automated. Usually it's
+# a short-lived refusal, so wait a little and try once more before failing the check.
+RETRY_STATUSES = (429, 503)
+RETRY_DELAY = (60, 120)  # seconds
+
+
+def describe_page(text):
+    """A short, log-safe description of what kind of page Amazon sent."""
+    if not text:
+        return "empty page"
+    if "validateCaptcha" in text or "api-services-support@amazon" in text or "Robot Check" in text:
+        return "robot check page"
+    if 'name="signIn"' in text or 'id="ap_email"' in text:
+        return "sign-in page"
+    if 'id="profile-list-name"' in text:
+        return "list page with no items"
+    title = attr(text, r"<title[^>]*>(.*?)</title>") or ""
+    title = re.sub(r"[^\w .,:;!?()&'/-]", "", re.sub(r"<[^>]*>", "", title))[:50]
+    return "unrecognised page (%d KB, title '%s')" % (len(text) // 1024, title)
+
+
+def _body(r):
+    body = r.read()
+    headers = getattr(r, "headers", None) or getattr(r, "hdrs", None) or {}
+    if headers.get("Content-Encoding") == "gzip":
+        body = gzip.decompress(body)
+    return body.decode("utf-8", errors="replace")
 
 
 def parse_list_ref(ref, default_site="amazon.es"):
@@ -47,11 +81,21 @@ def fetch(url):
         "Accept-Language": "es-ES,es;q=0.9,en;q=0.8",
         "Accept-Encoding": "gzip",
     })
-    with urllib.request.urlopen(req, timeout=30) as r:
-        body = r.read()
-        if r.headers.get("Content-Encoding") == "gzip":
-            body = gzip.decompress(body)
-    text = body.decode("utf-8", errors="replace")
+    for attempt in (1, 2):
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                text = _body(r)
+            break
+        except urllib.error.HTTPError as e:
+            if e.code not in RETRY_STATUSES:
+                raise
+            try:
+                kind = describe_page(_body(e))
+            except Exception:  # unreadable error body
+                kind = "unreadable page"
+            if attempt == 2:
+                raise FetchError("HTTP %d from Amazon, also after a retry (%s)" % (e.code, kind))
+            time.sleep(random.uniform(*RETRY_DELAY))
     if "validateCaptcha" in text or "api-services-support@amazon" in text:
         raise BlockedError(url)
     return text
@@ -91,6 +135,7 @@ def read_list(list_id, site="amazon.es"):
     page = fetch("{}/hz/wishlist/ls/{}".format(base, list_id))
     name = attr(page, r'id="profile-list-name"[^>]*>([^<]*)<') or list_id
     items = parse_items(page)
+    first_page = page
     pages = 1
     # Amazon loads long lists in chunks; follow the "show more" link until it's gone.
     while pages < 50:
@@ -107,4 +152,7 @@ def read_list(list_id, site="amazon.es"):
             break
         items.extend(new)
         pages += 1
-    return {"site": site, "list_id": list_id, "name": name, "pages": pages, "items": items}
+    data = {"site": site, "list_id": list_id, "name": name, "pages": pages, "items": items}
+    if not items:
+        data["page_kind"] = describe_page(first_page)  # what came back instead, for the logs
+    return data

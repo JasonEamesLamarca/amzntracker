@@ -169,6 +169,23 @@ class CheckAll(unittest.TestCase):
         self.assertIn("problem", send.call_args[0][0])
 
 
+class NoItemsError(Base):
+    def test_no_items_error_names_the_page_kind(self):
+        tracker.init_db()
+        uid = tracker.default_user_id()
+        tracker.add_list(uid, "LISTAAAA01")
+        full = {"site": "amazon.es", "list_id": "LISTAAAA01", "name": "L", "pages": 1,
+                "items": [{"asin": "B000000001", "price": 1.0, "title": "x"}]}
+        empty = dict(full, items=[], page_kind="robot check page")
+        lines = []
+        for data in (full, empty):
+            with mock.patch("app.tracker.read_list", return_value=data), mock.patch("app.tracker.send_email"):
+                tracker.check_all(log=lines.append)
+        err = tracker.get_state(uid)["lists"][0]["last_error"]
+        self.assertEqual(err, "No items found on the page (is the list still shared?) [got: robot check page]")
+        self.assertTrue(any("[got: robot check page]" in l for l in lines))
+
+
 class DefaultEnvFile(unittest.TestCase):
     def test_new_path_wins_and_old_path_is_fallback(self):
         with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, {"HOME": home}):

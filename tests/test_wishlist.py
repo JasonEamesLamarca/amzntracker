@@ -106,5 +106,100 @@ class ReadList(unittest.TestCase):
             wishlist.read_list("ABCDEFGH12", "evil.example")
 
 
+def http_error(code, body=b""):
+    import io, urllib.error
+    return urllib.error.HTTPError("https://www.amazon.es/x", code, "Service Unavailable", {}, io.BytesIO(body))
+
+
+ROBOT = b"<html><head><title>Amazon.es</title></head><body>To discuss automated access to Amazon data " \
+        b"please contact api-services-support@amazon.com.</body></html>"
+
+
+class DescribePage(unittest.TestCase):
+    def test_robot_check(self):
+        self.assertEqual(wishlist.describe_page(ROBOT.decode()), "robot check page")
+        self.assertEqual(wishlist.describe_page("<form action='/errors/validateCaptcha'>"), "robot check page")
+
+    def test_sign_in(self):
+        self.assertEqual(wishlist.describe_page('<form name="signIn"><input id="ap_email"></form>'), "sign-in page")
+
+    def test_list_page_without_items(self):
+        self.assertEqual(wishlist.describe_page(page([])), "list page with no items")
+
+    def test_unknown_page_shows_size_and_safe_title(self):
+        d = wishlist.describe_page("<html><title>Oops <b>&amp; \"x\"</b>" + "z" * 300 + "</title>" + " " * 2048)
+        self.assertTrue(d.startswith("unrecognised page (2 KB, title "), d)
+        self.assertNotRegex(d, r"[<>\"]")
+        self.assertLess(len(d), 120)
+
+    def test_empty(self):
+        self.assertEqual(wishlist.describe_page(""), "empty page")
+
+
+class FetchRetry(unittest.TestCase):
+    URL = "https://www.amazon.es/hz/wishlist/ls/ABCDEFGH12"
+
+    def setUp(self):
+        p = mock.patch("app.wishlist.time.sleep")
+        self.sleep = p.start()
+        self.addCleanup(p.stop)
+
+    def ok(self, body=b"<html>ok</html>"):
+        r = mock.MagicMock()
+        r.__enter__.return_value = r
+        r.read.return_value = body
+        r.headers = {}
+        return r
+
+    def test_503_then_ok_retries_once_after_a_pause(self):
+        with mock.patch("urllib.request.urlopen", side_effect=[http_error(503, ROBOT), self.ok()]) as u:
+            self.assertEqual(wishlist.fetch(self.URL), "<html>ok</html>")
+        self.assertEqual(u.call_count, 2)
+        self.assertEqual(self.sleep.call_count, 1)
+        self.assertGreaterEqual(self.sleep.call_args.args[0], 60)
+        self.assertLessEqual(self.sleep.call_args.args[0], 120)
+
+    def test_two_503s_fail_with_page_kind(self):
+        with mock.patch("urllib.request.urlopen", side_effect=[http_error(503, ROBOT), http_error(503, ROBOT)]) as u:
+            with self.assertRaises(wishlist.FetchError) as e:
+                wishlist.fetch(self.URL)
+        self.assertEqual(u.call_count, 2)
+        self.assertEqual(str(e.exception), "HTTP 503 from Amazon, also after a retry (robot check page)")
+
+    def test_429_is_retried_too(self):
+        with mock.patch("urllib.request.urlopen", side_effect=[http_error(429), self.ok()]) as u:
+            wishlist.fetch(self.URL)
+        self.assertEqual(u.call_count, 2)
+
+    def test_other_http_errors_are_not_retried(self):
+        import urllib.error
+        with mock.patch("urllib.request.urlopen", side_effect=[http_error(404)]) as u:
+            with self.assertRaises(urllib.error.HTTPError):
+                wishlist.fetch(self.URL)
+        self.assertEqual(u.call_count, 1)
+        self.sleep.assert_not_called()
+
+    def test_gzipped_error_body_is_read(self):
+        import gzip
+        err = http_error(503, gzip.compress(ROBOT))
+        err.hdrs = {"Content-Encoding": "gzip"}
+        with mock.patch("urllib.request.urlopen", side_effect=[err, http_error(503, ROBOT)]):
+            with self.assertRaises(wishlist.FetchError) as e:
+                wishlist.fetch(self.URL)
+        self.assertIn("robot check page", str(e.exception))
+
+
+class ReadListEmpty(unittest.TestCase):
+    def test_empty_list_reports_what_page_came_back(self):
+        with mock.patch("app.wishlist.fetch", return_value=ROBOT.decode().replace("api-services", "x")):
+            data = wishlist.read_list("ABCDEFGH12", "amazon.es")
+        self.assertEqual(data["items"], [])
+        self.assertTrue(data["page_kind"].startswith("unrecognised page"), data["page_kind"])
+
+    def test_page_kind_absent_when_items_found(self):
+        with mock.patch("app.wishlist.fetch", return_value=page([item("I1", "B000000001", "A", "1.00")])):
+            self.assertNotIn("page_kind", wishlist.read_list("ABCDEFGH12", "amazon.es"))
+
+
 if __name__ == "__main__":
     unittest.main()
