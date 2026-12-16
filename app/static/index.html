@@ -180,8 +180,17 @@ tr.item.muted td { opacity: .5; }
 
 <script>
 const $ = (id) => document.getElementById(id);
-const eurFmt = new Intl.NumberFormat("es-ES", { style: "currency", currency: "EUR" });
-const eur = (v) => v == null ? "—" : eurFmt.format(v);
+// Prices are shown in the currency of the Amazon site they were read from.
+const MONEY = { "amazon.es": ["es-ES", "EUR"], "amazon.de": ["de-DE", "EUR"], "amazon.fr": ["fr-FR", "EUR"],
+  "amazon.it": ["it-IT", "EUR"], "amazon.nl": ["nl-NL", "EUR"], "amazon.com.be": ["nl-BE", "EUR"],
+  "amazon.com": ["en-US", "USD"], "amazon.co.uk": ["en-GB", "GBP"], "amazon.se": ["sv-SE", "SEK"], "amazon.pl": ["pl-PL", "PLN"] };
+const moneyFmts = {};
+const money = (v, site) => {
+  if (v == null) return "—";
+  const key = MONEY[site] ? site : "amazon.es";
+  moneyFmts[key] ||= new Intl.NumberFormat(MONEY[key][0], { style: "currency", currency: MONEY[key][1] });
+  return moneyFmts[key].format(v);
+};
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const when = (iso) => {
   if (!iso) return "never";
@@ -203,8 +212,9 @@ const matches = (it) => { const hay = fold(it.title + " " + it.asin); return fol
 // Keepa price history (no account needed). Page URLs use Keepa's numeric marketplace code.
 const KEEPA = { "amazon.com": [1, "com"], "amazon.co.uk": [2, "co.uk"], "amazon.de": [3, "de"], "amazon.fr": [4, "fr"],
   "amazon.it": [8, "it"], "amazon.es": [9, "es"] };
-const keepaPage = (site, asin) => `https://keepa.com/#!product/${(KEEPA[site] || KEEPA["amazon.es"])[0]}-${asin}`;
-const keepaChart = (site, asin) => `https://graph.keepa.com/pricehistory.png?asin=${asin}&domain=${(KEEPA[site] || KEEPA["amazon.es"])[1]}&amazon=1&new=1&used=0&range=365&width=640&height=240`;
+// Sites without a known Keepa code get no Keepa link or chart (rather than another site's product).
+const keepaPage = (site, asin) => `https://keepa.com/#!product/${KEEPA[site][0]}-${asin}`;
+const keepaChart = (site, asin) => `https://graph.keepa.com/pricehistory.png?asin=${asin}&domain=${KEEPA[site][1]}&amazon=1&new=1&used=0&range=365&width=640&height=240`;
 
 function toast(msg) { const t = $("toast"); t.textContent = msg; t.classList.add("show"); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), 3000); }
 
@@ -299,7 +309,7 @@ async function boot() {
 }
 
 // Price history as a step line (prices hold until the next change).
-function chart(hist, w, h, big) {
+function chart(hist, w, h, big, site) {
   const pts = hist.filter((p) => p[1] != null);
   if (pts.length < 1) return `<svg width="${w}" height="${h}"></svg>`;
   const t0 = new Date(hist[0][0]).getTime(), t1 = Math.max(new Date(hist[hist.length - 1][0]).getTime(), t0 + 1);
@@ -322,21 +332,21 @@ function chart(hist, w, h, big) {
   if (big) {
     extra += `<line x1="${padL}" x2="${w - padR}" y1="${y(hi)}" y2="${y(hi)}" stroke="var(--line)"/>`;
     extra += `<line x1="${padL}" x2="${w - padR}" y1="${y(lo)}" y2="${y(lo)}" stroke="var(--line)"/>`;
-    extra += `<text x="${padL - 6}" y="${y(hi) + 4}" text-anchor="end" font-size="11" fill="var(--muted)">${esc(eur(hi))}</text>`;
-    extra += `<text x="${padL - 6}" y="${y(lo) + 4}" text-anchor="end" font-size="11" fill="var(--muted)">${esc(eur(lo))}</text>`;
+    extra += `<text x="${padL - 6}" y="${y(hi) + 4}" text-anchor="end" font-size="11" fill="var(--muted)">${esc(money(hi, site))}</text>`;
+    extra += `<text x="${padL - 6}" y="${y(lo) + 4}" text-anchor="end" font-size="11" fill="var(--muted)">${esc(money(lo, site))}</text>`;
     extra += `<text x="${padL}" y="${h - 4}" font-size="11" fill="var(--muted)">${esc(stamp(hist[0][0]))}</text>`;
     extra += `<text x="${w - padR}" y="${h - 4}" text-anchor="end" font-size="11" fill="var(--muted)">${esc(stamp(last[0]))}</text>`;
-    for (const [t, v] of hist) if (v != null) extra += `<circle cx="${x(t)}" cy="${y(v)}" r="2.5" fill="${color}"><title>${esc(stamp(t))}: ${esc(eur(v))}</title></circle>`;
+    for (const [t, v] of hist) if (v != null) extra += `<circle cx="${x(t)}" cy="${y(v)}" r="2.5" fill="${color}"><title>${esc(stamp(t))}: ${esc(money(v, site))}</title></circle>`;
   }
   return `<svg class="spark" viewBox="0 0 ${w} ${h}" width="${big ? "100%" : w}" height="${h}" preserveAspectRatio="none">${extra}<path d="${d}" fill="none" stroke="${color}" stroke-width="${big ? 2 : 1.5}" vector-effect="non-scaling-stroke"/></svg>`;
 }
 
-function change(it) {
+function change(it, site) {
   if (!it.available) return `<span class="warn">unavailable</span>`;
   if (it.prev_price == null) return `<span class="meta">—</span>`;
   const diff = it.last_price - it.prev_price, pct = diff / it.prev_price * 100;
   const cls = diff < 0 ? "down" : "up";
-  return `<span class="${cls}">${diff < 0 ? "▼" : "▲"} ${eur(Math.abs(diff))} <span class="hide-sm">(${pct > 0 ? "+" : ""}${pct.toFixed(1)}%)</span></span>`;
+  return `<span class="${cls}">${diff < 0 ? "▼" : "▲"} ${money(Math.abs(diff), site)} <span class="hide-sm">(${pct > 0 ? "+" : ""}${pct.toFixed(1)}%)</span></span>`;
 }
 
 const SORTS = {
@@ -357,33 +367,34 @@ function renderLists() {
     const s = sortBy[l.list_id] || "title";
     items.sort(SORTS[s.replace("-", "")]);
     if (s.startsWith("-")) items.reverse();
-    const url = `https://www.${l.site || "amazon.es"}/hz/wishlist/ls/${l.list_id}`;
+    const site = l.site || "amazon.es", fmt = (v) => money(v, site);
+    const url = `https://www.${site}/hz/wishlist/ls/${l.list_id}`;
     const rows = items.map((it) => {
       const key = l.list_id + "/" + it.asin;
       const atLow = it.available && it.last_price != null && it.low != null && it.last_price <= it.low && it.checks > 1 && it.high > it.low;
       let html = `<tr class="item${it.muted ? " muted" : ""}" data-key="${esc(key)}">
         <td class="prod">${it.image ? `<img src="${esc(it.image)}" alt="" loading="lazy">` : ""}<span>${esc(it.title)}${it.muted ? ` <span class="chip">muted</span>` : ""}</span></td>
-        <td class="num"><span class="price">${eur(it.available ? it.last_price : null)}</span>${atLow ? ` <span class="chip down">lowest</span>` : ""}</td>
-        <td class="num">${change(it)}</td>
-        <td class="num hide-sm">${eur(it.low)}</td>
-        <td class="num hide-sm">${eur(it.high)}</td>
-        <td class="hide-sm">${chart(it.history, 110, 28, false)}</td></tr>`;
+        <td class="num"><span class="price">${fmt(it.available ? it.last_price : null)}</span>${atLow ? ` <span class="chip down">lowest</span>` : ""}</td>
+        <td class="num">${change(it, site)}</td>
+        <td class="num hide-sm">${fmt(it.low)}</td>
+        <td class="num hide-sm">${fmt(it.high)}</td>
+        <td class="hide-sm">${chart(it.history, 110, 28, false, site)}</td></tr>`;
       if (open.has(key)) {
-        html += `<tr class="detail"><td colspan="6"><div class="detail-grid">${chart(it.history, 640, 170, true)}
+        html += `<tr class="detail"><td colspan="6"><div class="detail-grid">${chart(it.history, 640, 170, true, site)}
           <div class="facts">
-            <div><span>Current</span><b>${eur(it.available ? it.last_price : null)}</b></div>
-            <div><span>Previous</span><span>${eur(it.prev_price)}</span></div>
-            <div><span>Lowest seen</span><span class="down">${eur(it.low)}</span></div>
-            <div><span>Highest seen</span><span class="up">${eur(it.high)}</span></div>
+            <div><span>Current</span><b>${fmt(it.available ? it.last_price : null)}</b></div>
+            <div><span>Previous</span><span>${fmt(it.prev_price)}</span></div>
+            <div><span>Lowest seen</span><span class="down">${fmt(it.low)}</span></div>
+            <div><span>Highest seen</span><span class="up">${fmt(it.high)}</span></div>
             <div><span>Tracked since</span><span>${esc(stamp(it.first_seen))}</span></div>
             <div><span>Checks</span><span>${it.checks}</span></div>
             <div><span>ASIN</span><span>${esc(it.asin)}</span></div>
-            <div style="margin-top:6px"><a href="https://www.${esc(l.site || "amazon.es")}/dp/${esc(it.asin)}" target="_blank" rel="noopener">Open on Amazon ↗</a></div>
-            <div><a href="${esc(keepaPage(l.site, it.asin))}" target="_blank" rel="noopener">Price history on Keepa ↗</a></div>
+            <div style="margin-top:6px"><a href="https://www.${esc(site)}/dp/${esc(it.asin)}" target="_blank" rel="noopener">Open on Amazon ↗</a></div>
+            ${KEEPA[site] ? `<div><a href="${esc(keepaPage(site, it.asin))}" target="_blank" rel="noopener">Price history on Keepa ↗</a></div>` : ""}
             <div style="margin-top:8px"><button data-mute="${esc(l.list_id)}/${esc(it.asin)}">${it.muted ? "Unmute alerts" : "Mute alerts for this item"}</button></div>
           </div></div>
-          <div class="keepa"><div class="meta">Keepa, last 12 months: <span style="color:#f39c12">Amazon</span> and <span style="color:#8888dd">cheapest new offer</span> (any seller)</div>
-            <a href="${esc(keepaPage(l.site, it.asin))}" target="_blank" rel="noopener"><img src="${esc(keepaChart(l.site, it.asin))}" alt="Keepa price history" loading="lazy" width="640" height="240"></a></div></td></tr>`;
+          ${KEEPA[site] ? `<div class="keepa"><div class="meta">Keepa, last 12 months: <span style="color:#f39c12">Amazon</span> and <span style="color:#8888dd">cheapest new offer</span> (any seller)</div>
+            <a href="${esc(keepaPage(site, it.asin))}" target="_blank" rel="noopener"><img src="${esc(keepaChart(site, it.asin))}" alt="Keepa price history" loading="lazy" width="640" height="240"></a></div>` : ""}</td></tr>`;
       }
       return html;
     }).join("");
