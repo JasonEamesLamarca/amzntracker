@@ -60,8 +60,9 @@ jobs:
           docker exec amzntracker touch /data/x                            # database volume writable
           curl -sf http://127.0.0.1:8090/healthz | grep -q '"ok": true'
           [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8090/api/state)" = 401 ]
-          docker logs amzntracker 2>&1 | grep -q "SETUP CODE"
-          docker logs amzntracker 2>&1 | grep -q "Database migrated to version 3"
+          logs="$(docker logs amzntracker 2>&1)"  # read once: grep -q in a pipe can SIGPIPE docker logs
+          grep -q "SETUP CODE" <<<"$logs"
+          grep -q "Database migrated to version 4" <<<"$logs"
       - name: Logs on failure
         if: failure()
         run: docker logs amzntracker 2>&1 | grep -v "SETUP CODE" | tail -50

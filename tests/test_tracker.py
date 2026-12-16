@@ -5,6 +5,7 @@ import unittest
 from unittest import mock
 
 from app import tracker
+from tests.test_migration import Base
 
 
 def it(asin, price, title=None):
@@ -16,10 +17,14 @@ class UpdateList(unittest.TestCase):
         self.c = sqlite3.connect(":memory:")
         self.c.row_factory = sqlite3.Row
         self.c.executescript(tracker.SCHEMA)
+        self.c.execute("ALTER TABLE prices ADD COLUMN site TEXT")  # added by migration 4
         self.addCleanup(self.c.close)
 
-    def run_check(self, items, now="2026-01-01T00:00:00"):
-        return tracker.update_list(self.c, {"list_id": "L1", "items": items}, now)
+    def run_check(self, items, now="2026-01-01T00:00:00", lid="L1", site=None):
+        data = {"list_id": lid, "items": items}
+        if site:
+            data["site"] = site
+        return tracker.update_list(self.c, data, now)
 
     def kinds(self, changes):
         return sorted((k, i["asin"]) for k, i, _ in changes)
@@ -52,10 +57,32 @@ class UpdateList(unittest.TestCase):
 
     def test_duplicates_and_missing_asin_ignored(self):
         self.run_check([it("A", 1.0)])
-        _, changes = self.run_check([it("A", 1.0), it("A", 2.0), {"asin": None, "price": 3.0, "title": "x"}])
+        _, changes = self.run_check([it("A", 1.0), it("A", 2.0), {"asin": None, "price": 3.0, "title": "x"}],
+                                    now="2026-01-02T00:00:00")
         self.assertEqual(changes, [])
         n = self.c.execute("SELECT COUNT(*) FROM prices").fetchone()[0]
         self.assertEqual(n, 2)
+
+    def test_reading_records_site(self):
+        self.run_check([it("A", 1.0)], site="amazon.de")
+        self.assertEqual([tuple(r) for r in self.c.execute("SELECT site FROM prices")], [("amazon.de",)])
+
+    def test_reading_without_site_defaults_to_amazon_es(self):
+        self.run_check([it("A", 1.0)])
+        self.assertEqual([tuple(r) for r in self.c.execute("SELECT site FROM prices")], [("amazon.es",)])
+
+    def test_one_reading_per_product_per_check(self):
+        self.run_check([it("A", 1.0)], lid="L1", site="amazon.es")
+        self.run_check([it("A", 1.0)], lid="L2", site="amazon.es")
+        self.assertEqual(self.c.execute("SELECT COUNT(*) FROM prices").fetchone()[0], 1)
+        # both lists still track the item
+        self.assertEqual(self.c.execute("SELECT COUNT(*) FROM items").fetchone()[0], 2)
+
+    def test_same_product_on_other_site_gets_its_own_reading(self):
+        self.run_check([it("A", 1.0)], lid="L1", site="amazon.es")
+        self.run_check([it("A", 2.0)], lid="L2", site="amazon.de")
+        self.assertEqual([tuple(r) for r in self.c.execute("SELECT site, price FROM prices ORDER BY site")],
+                         [("amazon.de", 2.0), ("amazon.es", 1.0)])
 
 
 class Email(unittest.TestCase):
@@ -152,6 +179,69 @@ class DefaultEnvFile(unittest.TestCase):
             os.makedirs(os.path.join(home, ".config/amzntracker"))
             open(os.path.join(home, ".config/amzntracker/.env"), "w").close()
             self.assertEqual(tracker.default_env_file(), "~/.config/amzntracker/.env")
+
+
+class ProductHistory(Base):
+    """Price history belongs to the product on its site, whichever list it came from."""
+    X = "B0000000XX"
+
+    def setUp(self):
+        super().setUp()  # temp database + environment
+        tracker.init_db()
+        self.uid = tracker.default_user_id()
+
+    def check(self, lid, price, when, site="amazon.es"):
+        data = {"site": site, "list_id": lid, "name": lid, "pages": 1,
+                "items": [{"asin": self.X, "price": price, "title": "X"}]}
+        with mock.patch("app.tracker.read_list", return_value=data), \
+             mock.patch("app.tracker.send_email"), \
+             mock.patch("app.tracker._now", return_value=when):
+            tracker.check_all(log=lambda *a: None, only=[lid])
+
+    def items(self):
+        return {i["list_id"]: i for i in tracker.get_state(self.uid)["items"]}
+
+    def test_history_follows_product_to_another_list(self):
+        tracker.add_list(self.uid, "LISTAAAA01")
+        self.check("LISTAAAA01", 10.0, "2026-01-01T00:00:00")
+        self.check("LISTAAAA01", 8.0, "2026-01-02T00:00:00")
+        tracker.remove_list(self.uid, "LISTAAAA01")
+        tracker.add_list(self.uid, "LISTBBBB02")
+        self.check("LISTBBBB02", 9.0, "2026-01-03T00:00:00")
+        x = self.items()["LISTBBBB02"]
+        self.assertEqual(x["checks"], 3)
+        self.assertEqual((x["low"], x["high"]), (8.0, 10.0))
+        self.assertEqual(x["prev_price"], 8.0)
+        self.assertEqual(x["first_seen"], "2026-01-01T00:00:00")
+
+    def test_history_survives_unfollow_and_refollow(self):
+        tracker.add_list(self.uid, "LISTAAAA01")
+        self.check("LISTAAAA01", 10.0, "2026-01-01T00:00:00")
+        tracker.remove_list(self.uid, "LISTAAAA01")
+        tracker.add_list(self.uid, "LISTAAAA01")
+        self.check("LISTAAAA01", 10.0, "2026-01-05T00:00:00")
+        x = self.items()["LISTAAAA01"]
+        self.assertEqual(x["first_seen"], "2026-01-01T00:00:00")
+        self.assertEqual(x["checks"], 2)
+
+    def test_sites_kept_apart(self):
+        tracker.add_list(self.uid, "https://www.amazon.es/hz/wishlist/ls/LISTAAAA01")
+        tracker.add_list(self.uid, "https://www.amazon.de/hz/wishlist/ls/LISTBBBB02")
+        self.check("LISTAAAA01", 10.0, "2026-01-01T00:00:00", site="amazon.es")
+        self.check("LISTBBBB02", 12.0, "2026-01-01T00:00:00", site="amazon.de")
+        got = self.items()
+        self.assertEqual((got["LISTAAAA01"]["checks"], got["LISTAAAA01"]["low"]), (1, 10.0))
+        self.assertEqual((got["LISTBBBB02"]["checks"], got["LISTBBBB02"]["low"]), (1, 12.0))
+
+    def test_product_on_two_lists_shares_history(self):
+        tracker.add_list(self.uid, "LISTAAAA01")
+        tracker.add_list(self.uid, "LISTBBBB02")
+        self.check("LISTAAAA01", 10.0, "2026-01-01T00:00:00")
+        self.check("LISTBBBB02", 10.0, "2026-01-01T00:00:00")
+        self.check("LISTBBBB02", 7.0, "2026-01-02T00:00:00")
+        got = self.items()
+        self.assertEqual(got["LISTAAAA01"]["checks"], 2)
+        self.assertEqual(got["LISTAAAA01"]["low"], 7.0)
 
 
 if __name__ == "__main__":

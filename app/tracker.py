@@ -121,6 +121,16 @@ INSERT INTO alert_baseline (user_id, list_id, asin, price)
     SELECT s.user_id, i.list_id, i.asin, i.last_price FROM items i JOIN subscriptions s ON s.list_id=i.list_id
     WHERE i.removed=0 AND i.last_price IS NOT NULL;
 """,
+    # 4: price history belongs to the product on its Amazon site, not to one list, so it is
+    # kept when no list has the product and comes back when any list has it again.
+    # Readings of lists that no longer exist get this install's default site.
+    4: """
+ALTER TABLE prices ADD COLUMN site TEXT;
+UPDATE prices SET site = COALESCE(
+    (SELECT COALESCE(l.site, 'amazon.es') FROM lists l WHERE l.list_id=prices.list_id), :default_site);
+DELETE FROM prices WHERE rowid NOT IN (SELECT MIN(rowid) FROM prices GROUP BY site, asin, checked_at);
+CREATE INDEX prices_product ON prices(site, asin, checked_at);
+""",
 }
 SCHEMA_VERSION = max(MIGRATIONS)
 
@@ -207,7 +217,8 @@ def migrate(log=None):
         log("Database copy saved before migration: %s" % backup_db(
             "pre-v%d-%s" % (SCHEMA_VERSION, datetime.now().strftime("%Y%m%d-%H%M%S"))))
     params = {"now": _now(), "admin_email": (cfg("ADMIN_EMAIL") or cfg("MAIL_TO") or "admin@localhost").strip(),
-              "default_pct": max(0.0, float(cfg("MIN_CHANGE_PCT", "0") or 0))}
+              "default_pct": max(0.0, float(cfg("MIN_CHANGE_PCT", "0") or 0)),
+              "default_site": cfg("AMAZON_SITE", "amazon.es")}
     c = sqlite3.connect(db_path(), timeout=30, isolation_level=None)  # explicit transactions
     c.execute("PRAGMA foreign_keys=ON")
     try:
@@ -358,7 +369,7 @@ def update_list(c, data, now):
 
     The stored price is always the real one; who hears about which change is decided per
     person in notify()."""
-    lid = data["list_id"]
+    lid, site = data["list_id"], data.get("site") or "amazon.es"
     known = {r["asin"]: r for r in c.execute("SELECT * FROM items WHERE list_id=?", (lid,))}
     first_run = not known
     changes, seen = [], set()
@@ -367,8 +378,11 @@ def update_list(c, data, now):
         if not asin or asin in seen:
             continue
         seen.add(asin)
-        c.execute("INSERT INTO prices (asin, checked_at, price, list_id) VALUES (?,?,?,?)",
-                  (asin, now, price, lid))
+        # One reading per product per check, even when it is on several lists.
+        if not c.execute("SELECT 1 FROM prices WHERE site=? AND asin=? AND checked_at=?",
+                         (site, asin, now)).fetchone():
+            c.execute("INSERT INTO prices (asin, checked_at, price, list_id, site) VALUES (?,?,?,?,?)",
+                      (asin, now, price, lid, site))
         old = known.get(asin)
         if old is None:
             c.execute("INSERT INTO items (list_id, asin, title, last_price, available, first_seen,"
@@ -630,10 +644,13 @@ def get_state(user_id):
         muted = {(m[0], m[1]) for m in c.execute(
             "SELECT list_id, asin FROM muted_items WHERE user_id=?", (user_id,))}
         items = []
-        for r in c.execute("SELECT i.* FROM items i JOIN subscriptions s ON s.list_id=i.list_id AND s.user_id=?"
+        for r in c.execute("SELECT i.*, COALESCE(l.site, 'amazon.es') AS site FROM items i"
+                           " JOIN subscriptions s ON s.list_id=i.list_id AND s.user_id=?"
+                           " JOIN lists l ON l.list_id=i.list_id"
                            " WHERE i.removed=0 ORDER BY i.list_id, i.title", (user_id,)):
-            pts = c.execute("SELECT checked_at, price FROM prices WHERE list_id=? AND asin=?"
-                            " ORDER BY checked_at", (r["list_id"], r["asin"])).fetchall()
+            # History is the product's on this site, from whichever list it was read.
+            pts = c.execute("SELECT checked_at, price FROM prices WHERE site=? AND asin=?"
+                            " ORDER BY checked_at", (r["site"], r["asin"])).fetchall()
             hist = []  # keep only the points where the price changed, plus the latest one
             for t, p in pts:
                 if not hist or hist[-1][1] != p:
@@ -647,6 +664,9 @@ def get_state(user_id):
                     prev = p
                     break
             item = dict(r)
+            del item["site"]
+            if pts:
+                item["first_seen"] = pts[0][0]  # tracked since the product's first reading
             item["muted"] = (r["list_id"], r["asin"]) in muted
             item.update(history=hist, low=min(known) if known else None,
                         high=max(known) if known else None, prev_price=prev, checks=len(pts))

@@ -120,6 +120,38 @@ class MigrateLegacy(Base):
             tracker.check_all(log=lambda *a: None)
         self.assertEqual([c.args[0] for c in read.call_args_list], ["LISTAAAA01"])
 
+    def test_prices_get_site(self):
+        tracker.init_db()
+        self.assertEqual(self.q("SELECT DISTINCT asin, site FROM prices ORDER BY asin"),
+                         [("B000000001", "amazon.es"), ("B000000002", "amazon.de")])
+
+    def test_orphan_readings_get_default_site(self):
+        c = sqlite3.connect(self.path)
+        c.execute("INSERT INTO prices VALUES ('B000000009', '2026-01-01T00:00:00', 5.0)")
+        c.commit()
+        c.close()
+        with mock.patch.dict(os.environ, {"AMAZON_SITE": "amazon.fr"}):
+            tracker.init_db()
+        self.assertEqual(self.q("SELECT site FROM prices WHERE asin='B000000009'"), [("amazon.fr",)])
+        self.assertEqual(self.q("SELECT COUNT(*) FROM prices WHERE site IS NULL"), [(0,)])
+
+    def test_list_without_site_gets_amazon_es(self):
+        c = sqlite3.connect(self.path)
+        c.execute("UPDATE lists SET site=NULL WHERE list_id='LISTBBBB02'")
+        c.commit()
+        c.close()
+        with mock.patch.dict(os.environ, {"AMAZON_SITE": "amazon.fr"}):
+            tracker.init_db()
+        self.assertEqual(self.q("SELECT DISTINCT site FROM prices WHERE asin='B000000002'"), [("amazon.es",)])
+
+    def test_duplicate_readings_dropped(self):
+        c = sqlite3.connect(self.path)
+        c.execute("INSERT INTO prices VALUES ('B000000001', '2026-01-01T00:00:00', 12.0)")
+        c.commit()
+        c.close()
+        tracker.init_db()
+        self.assertEqual(self.q("SELECT COUNT(*) FROM prices WHERE asin='B000000001'"), [(2,)])
+
     def test_failed_migration_rolls_back(self):
         bad = dict(tracker.MIGRATIONS)
         bad[1] = tracker.MIGRATIONS[1] + "\nINSERT INTO no_such_table VALUES (1);\n"
