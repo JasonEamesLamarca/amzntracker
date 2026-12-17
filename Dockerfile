@@ -1,4 +1,4 @@
-FROM python:3.12-slim
+FROM python:3.15-slim
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 DB_PATH=/data/prices.db
 # Run as an unprivileged user; /data (the database) is the only place it writes.
 RUN useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin amzntracker \
