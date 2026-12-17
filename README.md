@@ -11,7 +11,7 @@
 <p align="center">
   <a href="https://github.com/JasonEamesLamarca/amzntracker/actions/workflows/ci.yml"><img src="https://github.com/JasonEamesLamarca/amzntracker/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/licence-MIT-blue" alt="MIT licence"></a>
-  <img src="https://img.shields.io/badge/python-3.12%20%7C%203.13-3776AB?logo=python&logoColor=white" alt="Python 3.12 | 3.13">
+  <img src="https://img.shields.io/badge/python-3.12%20%7C%203.13%20%7C%203.15-3776AB?logo=python&logoColor=white" alt="Python 3.12 | 3.13 | 3.15">
   <img src="https://img.shields.io/badge/dependencies-none-brightgreen" alt="No dependencies">
   <img src="https://img.shields.io/badge/docker-ready-2496ED?logo=docker&logoColor=white" alt="Docker">
 </p>
